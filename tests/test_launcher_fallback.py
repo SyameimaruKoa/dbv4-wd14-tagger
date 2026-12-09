@@ -58,12 +58,12 @@ exit $?
 
     def test_failing_gpu_initializations_follow_vendor_priorities(self):
         for vendor, expected in (
-            ('nvidia', ['tensorrt', 'cuda', 'webgpu', 'cpu']),
-            ('intel', ['intel', 'webgpu', 'cpu']),
-            ('amd', ['migraphx', 'rocm', 'webgpu', 'cpu']),
-            ('amd_unsupported', ['webgpu', 'cpu']),
-            ('ps4', ['webgpu', 'cpu']),
-            ('switch', ['webgpu', 'cpu']),
+            ('nvidia', ['tensorrt', 'cuda', 'webgpu', 'ncnn', 'cpu']),
+            ('intel', ['intel', 'webgpu', 'ncnn', 'cpu']),
+            ('amd', ['migraphx', 'rocm', 'webgpu', 'ncnn', 'cpu']),
+            ('amd_unsupported', ['webgpu', 'ncnn', 'cpu']),
+            ('ps4', ['webgpu', 'ncnn', 'cpu']),
+            ('switch', ['webgpu', 'ncnn', 'cpu']),
         ):
             with self.subTest(vendor=vendor):
                 self.assertEqual(self.select(vendor, 'cpu'), expected)
@@ -73,8 +73,8 @@ exit $?
             with self.subTest(vendor=vendor):
                 self.assertEqual(self.select(vendor, provider), [provider])
 
-    def test_webgpu_initialization_failure_reaches_cpu(self):
-        self.assertEqual(self.select('amd_unsupported', 'cpu'), ['webgpu', 'cpu'])
+    def test_webgpu_initialization_failure_reaches_ncnn_before_cpu(self):
+        self.assertEqual(self.select('amd_unsupported', 'ncnn'), ['webgpu', 'ncnn'])
 
     def test_runtime_error_after_successful_probe_does_not_select_another_provider(self):
         self.assertEqual(self.select('amd_unsupported', 'webgpu', run_exit=23), ['webgpu'])
