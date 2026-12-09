@@ -1,0 +1,48 @@
+[WARN] ultraはRTX 2070 Max-Q・DirectML・batch-size=4でピーク6,583MiB、測定前を除く増分5,743MiBを確認済みです。8GB以上のGPUを推奨し、空き容量不足時はbatch-sizeを下げてください。
+[INFO] ONNX外部データを同一ディレクトリに配置: /opt/dbv4-wd14-tagger/.dbv4/models/53e96223459a3046
+[INFO] WebGPU選択デバイス: {'vendor': 'amd', 'vendor_id': 4098, 'device_id': 39202, 'metadata': {'card_idx': '0', 'pci_bus_id': '0000:00:01.0'}}
+[INFO] DBV4モデル: itterative/convnextv2_huge.dbv4-full-onnx (ultra)
+[INFO] ラベル数: 12476
+[INFO] metadata version: 07cfcadc104847e8
+[INFO] 入力 shape: ['batch_size', 'num_channels', 'height', 'width']
+[INFO] アクティブプロバイダ: ['WebGpuExecutionProvider', 'CPUExecutionProvider']
+radv/amdgpu: Not enough memory for command submission.
+Warning: ../mesa/src/amd/vulkan/radv_queue.c:1893: vkQueueSubmit() failed (VK_ERROR_DEVICE_LOST)
+Traceback (most recent call last):
+  File "/opt/dbv4-wd14-tagger/benchmark_ncnn.py", line 271, in <module>
+    main()
+    ~~~~^^
+  File "/opt/dbv4-wd14-tagger/benchmark_ncnn.py", line 262, in main
+    result, measured_start = run(args, monitor)
+                             ~~~^^^^^^^^^^^^^^^
+  File "/opt/dbv4-wd14-tagger/benchmark_ncnn.py", line 162, in run
+    runtime = load_runtime_model(
+        args.provider != "cpu", args.profile, provider=args.provider,
+    ...<3 lines>...
+        ncnn_part_size_mib=args.ncnn_part_size_mib,
+    )
+  File "/opt/dbv4-wd14-tagger/embed_tags_universal.py", line 871, in load_runtime_model
+    runtime.predict_images([Image.new("RGB", (640, 480), (127, 63, 191))]
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                           * (runtime.batch_limit or 1))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/dbv4-wd14-tagger/embed_tags_universal.py", line 589, in predict_images
+    return self._predict_input(self.preprocess_batch(images), len(images))
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/dbv4-wd14-tagger/embed_tags_universal.py", line 605, in _predict_input
+    return self._run_input(batch, count)
+           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File "/opt/dbv4-wd14-tagger/embed_tags_universal.py", line 608, in _run_input
+    raw = self.session.run(
+          ~~~~~~~~~~~~~~~~^
+        [self.output_name],
+        ^^^^^^^^^^^^^^^^^^^
+        {self.input_name: batch},
+        ^^^^^^^^^^^^^^^^^^^^^^^^^
+    )[0]
+    ^
+  File "/opt/dbv4-wd14-tagger/venv_webgpu/lib/python3.13/site-packages/onnxruntime/capi/onnxruntime_inference_collection.py", line 406, in run
+    return self._sess.run(output_names, input_feed, run_options)
+           ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+onnxruntime.capi.onnxruntime_pybind11_state.Fail: [ONNXRuntimeError] : 1 : FAIL : /onnxruntime_src/onnxruntime/core/providers/webgpu/buffer_manager.cc:737 void onnxruntime::webgpu::BufferManager::Download(onnxruntime::webgpu::CommandRecordingState&, WGPUBuffer, void*, size_t) const map_async_result.status == wgpu::MapAsyncStatus::Success was false. Failed to download data from buffer. wgpu::MapAsyncStatus value: 4, message: [Device] is lost.
+
