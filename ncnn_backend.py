@@ -173,6 +173,42 @@ def ensure_ncnn_model(model_prefix: Path, source_repo: str,
                 return
     if not source_repo:
         raise FileNotFoundError(f"ncnnモデルがありません: {param}, {weights}")
+    # DBV4_NCNN_CONVERTER selects the conversion route: "auto" (default:
+    # onnx2ncnn when its binaries are available, otherwise pnnx; onnx2ncnn
+    # failure falls back to pnnx), "pnnx" (existing route only), or
+    # "onnx2ncnn" (official ONNX via onnx2ncnn + ncnnoptimize, no fallback).
+    converter = os.environ.get("DBV4_NCNN_CONVERTER", "auto")
+    if converter not in ("pnnx", "onnx2ncnn", "auto"):
+        raise ValueError(
+            "DBV4_NCNN_CONVERTERはpnnx/onnx2ncnn/autoのいずれかです: " + converter
+        )
+    if converter != "pnnx":
+        from convert_onnx2ncnn_model import (ONNX_REPOS, convert_onnx,
+                                             find_ncnnoptimize, find_onnx2ncnn)
+
+        tools_ready = (
+            source_repo in ONNX_REPOS
+            and find_onnx2ncnn() is not None
+            and find_ncnnoptimize() is not None
+        )
+        if tools_ready:
+            print(f"[INFO] ncnn変換: onnx2ncnn経路を試します (DBV4_NCNN_CONVERTER={converter})。", flush=True)
+            try:
+                convert_onnx(source_repo, model_prefix.parent, input_size, label_count)
+                return
+            except Exception as exc:
+                if converter == "onnx2ncnn":
+                    raise RuntimeError(
+                        f"onnx2ncnn変換に失敗しました ({source_repo}): {exc}"
+                    ) from exc
+                print(f"[WARN] ncnn変換: onnx2ncnn経路に失敗したためpnnx経路へフォールバックします: {exc}", flush=True)
+        elif converter == "onnx2ncnn":
+            raise RuntimeError(
+                "onnx2ncnn変換に必要なONNX repo対応または"
+                "onnx2ncnn/ncnnoptimize実行ファイルがありません: " + source_repo
+            )
+        else:
+            print("[INFO] ncnn変換: onnx2ncnnを利用できないためpnnx経路を使います。", flush=True)
     try:
         if (importlib.util.find_spec("torch") is None
                 and platform.system() == "Linux"

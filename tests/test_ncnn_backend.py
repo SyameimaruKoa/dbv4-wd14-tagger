@@ -424,6 +424,39 @@ class NcnnBackendTests(unittest.TestCase):
                 self.assertFalse((destination / 'model.ncnn.json').exists())
                 self.assertEqual(list(destination.iterdir()), [])
 
+    def test_onnx2ncnn_converter_runs_when_explicitly_requested(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory)
+            with patch.dict(os.environ, {'DBV4_NCNN_CONVERTER': 'onnx2ncnn'}), patch(
+                'convert_onnx2ncnn_model.find_onnx2ncnn', return_value=Path('onnx2ncnn')), patch(
+                'convert_onnx2ncnn_model.find_ncnnoptimize', return_value=Path('ncnnoptimize')), patch(
+                'convert_onnx2ncnn_model.convert_onnx') as convert_onnx:
+                ensure_ncnn_model(dest / 'model', 'animetimm/convnextv2_huge.dbv4-full', 512, 12476)
+            convert_onnx.assert_called_once_with(
+                'animetimm/convnextv2_huge.dbv4-full', dest, 512, 12476)
+
+    def test_onnx2ncnn_explicit_mode_requires_tools(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory)
+            with patch.dict(os.environ, {'DBV4_NCNN_CONVERTER': 'onnx2ncnn'}), patch(
+                'convert_onnx2ncnn_model.find_onnx2ncnn', return_value=None), patch(
+                'convert_onnx2ncnn_model.find_ncnnoptimize', return_value=Path('ncnnoptimize')):
+                with self.assertRaisesRegex(RuntimeError, 'onnx2ncnn変換に必要な'):
+                    ensure_ncnn_model(dest / 'model', 'animetimm/convnextv2_huge.dbv4-full', 512, 12476)
+
+    def test_onnx2ncnn_failure_falls_back_to_pnnx_in_auto_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory)
+            with patch.dict(os.environ, {'DBV4_NCNN_CONVERTER': 'auto'}), patch(
+                'convert_onnx2ncnn_model.find_onnx2ncnn', return_value=Path('onnx2ncnn')), patch(
+                'convert_onnx2ncnn_model.find_ncnnoptimize', return_value=Path('ncnnoptimize')), patch(
+                'convert_onnx2ncnn_model.convert_onnx', side_effect=RuntimeError('failed')), patch(
+                'importlib.util.find_spec', return_value=object()), patch(
+                'convert_ncnn_model.convert') as convert_pnnx:
+                ensure_ncnn_model(dest / 'model', 'animetimm/convnextv2_huge.dbv4-full', 512, 12476)
+            convert_pnnx.assert_called_once_with(
+                'animetimm/convnextv2_huge.dbv4-full', dest, 512, 12476)
+
 
 class StreamingPrefetchTests(unittest.TestCase):
     def _runtime(self, sections, label_count=48):
