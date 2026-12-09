@@ -443,20 +443,20 @@ select_auto_provider() {
     local detected="$1" candidate mode venv_name probe_python openvino_libs result ready_file
     local candidates=()
     case "$detected" in
-        nvidia) candidates=(tensorrt cuda ncnn webgpu cpu) ;;
-        intel) candidates=(intel ncnn webgpu cpu) ;;
+        nvidia) candidates=(tensorrt cuda webgpu cpu) ;;
+        intel) candidates=(intel webgpu cpu) ;;
         amd)
             if command -v rocminfo >/dev/null 2>&1 || [ -d /opt/rocm ] ||
                 [ -x "$SCRIPT_DIR/venv_migraphx/bin/python" ] ||
                 [ -x "$SCRIPT_DIR/venv_rocm/bin/python" ] ||
                 [ -x "$SCRIPT_DIR/venv_amd/bin/python" ] ||
                 ldconfig -p 2>/dev/null | grep -q 'libamdhip64'; then
-                candidates=(migraphx rocm ncnn webgpu cpu)
+                candidates=(migraphx rocm webgpu cpu)
             else
-                candidates=(ncnn webgpu cpu)
+                candidates=(webgpu cpu)
             fi ;;
-        amd_webgpu|amd_unsupported|ps4|switch) candidates=(ncnn webgpu cpu) ;;
-        *) candidates=(ncnn webgpu cpu) ;;
+        amd_webgpu|amd_unsupported|ps4|switch) candidates=(webgpu cpu) ;;
+        *) candidates=(webgpu cpu) ;;
     esac
     for candidate in "${candidates[@]}"; do
         mode=$(auto_backend_mode "$candidate")
