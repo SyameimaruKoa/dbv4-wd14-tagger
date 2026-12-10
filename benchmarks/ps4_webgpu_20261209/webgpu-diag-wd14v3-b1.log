@@ -1,0 +1,11 @@
+[INFO] WebGPU選択デバイス: {'vendor': 'amd', 'vendor_id': 4098, 'device_id': 39202, 'metadata': {'card_idx': '0', 'pci_bus_id': '0000:00:01.0'}}
+[INFO] WD14 V3モデル: SmilingWolf/wd-swinv2-tagger-v3 (wd14_v3)
+[INFO] ラベル数: 10861
+[INFO] metadata version: 1eefe14281d9f129
+[INFO] 入力 shape: ['batch_size', 448, 448, 3]
+[INFO] アクティブプロバイダ: ['WebGpuExecutionProvider', 'CPUExecutionProvider']
+[INFO] 起動検証で実行されたEP: ['CPUExecutionProvider', 'WebGpuExecutionProvider']
+[benchmark] Model initialization and startup probe: 47.49s
+[benchmark] Warm-up 1/1
+[benchmark] Iteration 1/1: 404.90 ms/img
+benchmarks/ps4_webgpu_20261209/webgpu-diag-wd14v3-b1.json: 404.90 ms/img

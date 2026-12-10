@@ -10,7 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 PYTHON_SCRIPT="$SCRIPT_DIR/embed_tags_universal.py"
 
 # デフォルト値
-USE_GPU=0
+USE_GPU=1
 FORCE_TYPE="auto" # auto, nvidia, intel, amd
 PROVIDER=""
 TENSORRT_LIB_DIR_ARG=""
@@ -72,7 +72,7 @@ show_help() {
     echo "    -T <ファイル名/パス>       タグCSV（例: selected_tags.csv）"
     echo "    -q <0～1の数値>           タグ採用閾値（例: 0.35、未指定時はモデルの推奨値）"
     echo "    -s <2|4|6>                旧センシティブ分割（DBV4では5段階固定）"
-    echo "    -ep <プロバイダ名>        cpu/cuda/tensorrt/intel/webgpu/migraphx/rocm/ncnn"
+    echo "    -ep <プロバイダ名>        cpu/cuda/tensorrt/intel/webgpu/migraphx/rocm/ncnn（cpuは明示指定時のみ）"
     echo "  ★ -gi <0以上の整数>         GPU番号（既定 0）"
     echo "    --ncnn-precision <形式>    fp32/fp16-storage/fp16-packed/fp16-arithmetic"
     echo "    --ncnn-part-size-mib <MiB>  重み分割目安（省略時はメモリ量で自動、0=なし）"
@@ -84,7 +84,7 @@ show_help() {
     echo ""
     echo "値を指定しないスイッチ:"
     echo "    -S / -K / -L        Server / Client / Hugging Faceログイン"
-    echo "    -g / -wg            GPU自動判別 / WebGPU"
+    echo "    -g / -wg            GPU自動判別（既定） / WebGPU"
     echo "    -I / -N / -A        Intel / NVIDIA / AMDを強制"
     echo "    -o / -t / -x        整理 / タグ付け併用 / wallgen未整理"
     echo "    -r / -n            再帰検索ON / OFF"
@@ -443,20 +443,20 @@ select_auto_provider() {
     local detected="$1" candidate mode venv_name probe_python openvino_libs result ready_file
     local candidates=()
     case "$detected" in
-        nvidia) candidates=(tensorrt cuda ncnn webgpu cpu) ;;
-        intel) candidates=(intel ncnn webgpu cpu) ;;
+        nvidia) candidates=(tensorrt cuda webgpu ncnn cpu) ;;
+        intel) candidates=(intel webgpu ncnn cpu) ;;
         amd)
             if command -v rocminfo >/dev/null 2>&1 || [ -d /opt/rocm ] ||
                 [ -x "$SCRIPT_DIR/venv_migraphx/bin/python" ] ||
                 [ -x "$SCRIPT_DIR/venv_rocm/bin/python" ] ||
                 [ -x "$SCRIPT_DIR/venv_amd/bin/python" ] ||
                 ldconfig -p 2>/dev/null | grep -q 'libamdhip64'; then
-                candidates=(migraphx rocm ncnn webgpu cpu)
+                candidates=(migraphx rocm webgpu ncnn cpu)
             else
-                candidates=(ncnn webgpu cpu)
+                candidates=(webgpu ncnn cpu)
             fi ;;
-        amd_webgpu|amd_unsupported|ps4|switch) candidates=(ncnn webgpu cpu) ;;
-        *) candidates=(ncnn webgpu cpu) ;;
+        amd_webgpu|amd_unsupported|ps4|switch) candidates=(webgpu ncnn cpu) ;;
+        *) candidates=(webgpu ncnn cpu) ;;
     esac
     for candidate in "${candidates[@]}"; do
         mode=$(auto_backend_mode "$candidate")
@@ -512,7 +512,7 @@ if [ $# -eq 0 ]; then
     # CPUのみ作っておく（クライアントフラグ0）
     setup_env "cpu" "0"
     "$VENV_DIR/bin/python" "$PYTHON_SCRIPT" --gen-config
-    echo "[INFO] セットアップ完了。GPU環境は --gpu 指定時に構築されます。"
+    echo "[INFO] セットアップ完了。GPU環境は実行時に自動で構築されます。"
     exit 0
 fi
 

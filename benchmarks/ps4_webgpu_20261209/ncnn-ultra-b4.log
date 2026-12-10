@@ -1,0 +1,22 @@
+[WARN] ultraはRTX 2070 Max-Q・DirectML・batch-size=4でピーク6,583MiB、測定前を除く増分5,743MiBを確認済みです。8GB以上のGPUを推奨し、空き容量不足時はbatch-sizeを下げてください。
+[0 AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)]  queueC=1[4]  queueT=0[1]  prefer-slm=0  rebar=1  r-score=11
+[0 AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)]  fp16-p/s/u/a=1/1/1/0  int8-p/s/u/a=1/1/1/1  bf16-p/s=1/0
+[0 AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)]  subgroup=64(64~64)  ops=1/1/1/1/1/1/1/1/1/1
+[0 AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)]  fp16-cm=0  int8-cm=0  bf16-cm=0  fp8-cm=0  fp6-cm=0  fp4-cm=0
+[INFO] ncnn Vulkan GPU 0 (AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)): ultra, fp32, ラベル数 12476
+[INFO] ncnn streaming: GPUメモリ予算 2723 MiBでは2区間分 (5016 MiB) の先読みが保持できません。同期ロードで実行します。
+[INFO] ncnn streaming: 全区間 2642 MiBの常駐は空きRAM 5854 MiB / GPU予算 2723 MiBには収まらないため無効です。先読みのみで実行します。
+[INFO] ncnn streaming: 2 sections, largest 2508.0 MiB weights
+[ncnn streaming] section 1/2 (1 images)
+[ncnn streaming] section 2/2 (1 images)
+[benchmark] Model initialization and startup probe: 107.18s
+[ncnn streaming] section 1/2 (4 images)
+[ncnn streaming] section 2/2 (4 images)
+[benchmark] Warm-up 1/1
+[ncnn streaming] section 1/2 (4 images)
+[ncnn streaming] section 2/2 (4 images)
+[benchmark] Iteration 1/2: 19748.80 ms/img
+[ncnn streaming] section 1/2 (4 images)
+[ncnn streaming] section 2/2 (4 images)
+[benchmark] Iteration 2/2: 19586.52 ms/img
+benchmarks/ps4_webgpu_20261209/ncnn-ultra-b4.json: 19667.66 ms/img
