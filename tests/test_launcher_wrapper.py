@@ -22,8 +22,8 @@ class WrapperTests(unittest.TestCase):
                 'exit "$STUB_EXIT"\n')
             fake.chmod(0o755)
             result = subprocess.run(
-                [BASH, str(ROOT / 'run_tagger.sh'), '-S', '-p', '/path with space/日本語',
-                 '-ep', 'cpu', '--ncnn-precision', 'fp32'],
+                [BASH, str(ROOT / 'run_tagger.sh'), '-Server', '-Path', '/path with space/日本語',
+                 '-Provider', 'cpu', '-NcnnPrecision', 'fp32'],
                 text=True, capture_output=True,
                 env={**os.environ, 'PATH': f'{root}:{os.environ["PATH"]}',
                      'TRACE': str(trace), 'STUB_EXIT': '42'})
@@ -31,8 +31,8 @@ class WrapperTests(unittest.TestCase):
             forwarded = trace.read_text().splitlines()
             self.assertEqual(forwarded, [
                 '-NoProfile', '-File', str(ROOT / 'run_tagger.ps1'),
-                '-S', '-p', '/path with space/日本語', '-ep', 'cpu',
-                '--ncnn-precision', 'fp32'])
+                '-Server', '-Path', '/path with space/日本語', '-Provider', 'cpu',
+                '-NcnnPrecision', 'fp32'])
 
     def test_missing_pwsh_exits_with_error(self):
         with tempfile.TemporaryDirectory() as directory:

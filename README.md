@@ -48,10 +48,10 @@ DBV4移行前の既定モデル`SmilingWolf/wd-swinv2-tagger-v3`を`wd14_v3`と�
 ~~~
 
 ~~~bash
-./run_tagger.sh --gpu --model-profile wd14_v3 .
+./run_tagger.sh -Gpu -ModelProfile wd14_v3 .
 ~~~
 
-これは旧結果との比較・再現用であり、通常は新しい12,476ラベルのDBV4を推奨する。WD14 V3にはタグ単位`best_threshold`がないため、明示的な`-Thresh`／`--thresh`がなければ従来値0.35を使う。
+これは旧結果との比較・再現用であり、通常は新しい12,476ラベルのDBV4を推奨する。WD14 V3にはタグ単位`best_threshold`がないため、明示的な`-Thresh`がなければ従来値0.35を使う。
 
 | Profile | Params | 入力解像度 | Macro@Best F1 | 選定理由 |
 | --- | ---: | ---: | ---: | --- |
@@ -67,8 +67,8 @@ Windowsで`-Gpu`だけを指定した場合は、NVIDIAはTensorRT→CUDA→ncnn
 ### ncnn Vulkan
 
 ```bash
-./run_tagger.sh --provider ncnn --gpu -m ultra -p /path/to/images
-./run_tagger.sh --provider ncnn --gpu -m ultra --ncnn-precision fp16-storage -p /path/to/images
+./run_tagger.sh -Provider ncnn -Gpu -ModelProfile ultra -Path /path/to/images
+./run_tagger.sh -Provider ncnn -Gpu -ModelProfile ultra -NcnnPrecision fp16-storage -Path /path/to/images
 ```
 
 ```powershell
@@ -80,7 +80,7 @@ Windowsで`-Gpu`だけを指定した場合は、NVIDIAはTensorRT→CUDA→ncnn
 
 精度は `fp32`（既定）、`fp16-storage`、`fp16-packed`、`fp16-arithmetic`。モデル変換は共通で、実行時のncnn設定だけを切り替える。ncnn形式はbatch 1のグラフで、複数枚は順に推論する。VulkanドライバーとVulkan対応のncnn Python bindingが必要。Python wheelにVulkanが含まれない環境ではVulkan有効でncnnをビルドするか、WebGPUを使用する。既存のタグ、rating、XMP、Server/Client処理は同じ確率配列を利用する。実機比較の状態は[BENCHMARKS.md](BENCHMARKS.md)を参照。
 
-Switch Linuxの4GB共有メモリでは、同じultraのFP32重みを `--ncnn-part-size-mib 128` で区間ごとに読み込み、実GPU推論とCPU参照の一致を確認した。例えば `./run_tagger.sh --provider ncnn --gpu -m ultra --ncnn-part-size-mib 128 -p /path/to/images`。元のモデル・重みは変更せず、分岐をまたがない位置で切り、1区間ずつ読み込み・解放する。128MiBは重み量の目安で、今回の最大区間は約243MiB。初回は同じ容量の分割キャッシュを追加するため約2.58GiBの空き容量が必要。毎画像で重みを再読み込みするので、メモリに余裕のあるPCでは分割なし（0）を使う（省略時は空きメモリから自動判定）。Switchの初回測定は約75秒/枚だったため、Server/Clientでは `client_timeout` と `client_batch_timeout` を600秒などに設定する。旧NVIDIA ICDを選ぶ必要がある環境では、実行前に `VK_DRIVER_FILES` と `VK_ICD_FILENAMES` を `/etc/vulkan/icd.d/nvidia_icd.json` へ設定する。実測条件は[BENCHMARKS.md](BENCHMARKS.md)を参照。
+Switch Linuxの4GB共有メモリでは、同じultraのFP32重みを `--ncnn-part-size-mib 128` で区間ごとに読み込み、実GPU推論とCPU参照の一致を確認した。例えば `./run_tagger.sh -Provider ncnn -Gpu -ModelProfile ultra -NcnnPartSizeMiB 128 -Path /path/to/images`。元のモデル・重みは変更せず、分岐をまたがない位置で切り、1区間ずつ読み込み・解放する。128MiBは重み量の目安で、今回の最大区間は約243MiB。初回は同じ容量の分割キャッシュを追加するため約2.58GiBの空き容量が必要。毎画像で重みを再読み込みするので、メモリに余裕のあるPCでは分割なし（0）を使う（省略時は空きメモリから自動判定）。Switchの初回測定は約75秒/枚だったため、Server/Clientでは `client_timeout` と `client_batch_timeout` を600秒などに設定する。旧NVIDIA ICDを選ぶ必要がある環境では、実行前に `VK_DRIVER_FILES` と `VK_ICD_FILENAMES` を `/etc/vulkan/icd.d/nvidia_icd.json` へ設定する。実測条件は[BENCHMARKS.md](BENCHMARKS.md)を参照。
 
 自動判定ではRAM側に重み量の1.5倍＋1024MiB、GPU側に重み量の1.25倍＋256MiBを見込む。これは起動前の余裕を確保する推定で、実際のピーク使用量を保証するものではない。分割目安より大きい不可分の区間が残る場合がある。分割中は最大4枚をまとめ、各区間を一度読み込んで各画像を順に推論する。`--batch-size 4`（既定）では区間の重み読み込み・GPU準備を4枚で共有できる。GPU上の推論は1枚ずつで、中間テンソルはCPU側に最大4枚保持する。1枚だけの処理では引き続き毎回全区間を読み込む。
 
@@ -90,7 +90,7 @@ PS4 Linux（AMD Liverpool、VRAM 2GiB）でも、ultra FP32を同じ128MiB指定
 
 ```bash
 export PATH="$PWD/.dbv4/runtime/exiftool:$PATH"
-bash run_tagger.sh --provider ncnn --gpu -m ultra --ncnn-part-size-mib 128 --gpu-index 0 -p /path/to/images
+bash run_tagger.sh -Provider ncnn -Gpu -ModelProfile ultra -NcnnPartSizeMiB 128 -GpuIndex 0 -Path /path/to/images
 ```
 
 
@@ -98,7 +98,7 @@ LinuxでAMD GPUを検出した場合、ncnnのVulkan初期化前に `RADV_DEBUG`
 
 AMD実機のultraはFP32で確率・rating・タグとXMPの一致を確認した。FP16の3設定は非有限出力で停止したため、この組み合わせではFP32を使用する。
 
-同じAMD PCのBazzite 44／Mesa 26.2.2でもFP32のbatch 1／4とXMP・Server/Clientを確認した。OS標準Python 3.14を変更せず、リポジトリ内のPython 3.13と`venv_ncnn`を使った。ExifToolを`.dbv4/runtime/exiftool`へ配置した場合は、実行前に `export PATH="$PWD/.dbv4/runtime/exiftool:$PATH"` を設定する。`--login`／`-Login`は既存の`venv_ncnn`も探索し、ログイン用に再利用する。
+同じAMD PCのBazzite 44／Mesa 26.2.2でもFP32のbatch 1／4とXMP・Server/Clientを確認した。OS標準Python 3.14を変更せず、リポジトリ内のPython 3.13と`venv_ncnn`を使った。ExifToolを`.dbv4/runtime/exiftool`へ配置した場合は、実行前に `export PATH="$PWD/.dbv4/runtime/exiftool:$PATH"` を設定する。`-Login`は既存の`venv_ncnn`も探索し、ログイン用に再利用する。
 
 Windows 11のCore i7-1355U／Intel Iris Xeでは、OpenVINOの既定FP16実行でultraの全出力がNaNになるため、Intel providerはFP32を明示する。修正後は約1.6秒/枚で、全12,476確率・rating・タグとXMP・両Client転送の一致を確認した。`-Provider intel -Gpu -ModelProfile ultra -OpenVinoDevice GPU` で利用できる。同じGPUのncnn FP32も約33秒/枚で確認済み。省メモリの分割設定はPowerShellでは `-NcnnPartSizeMiB` で指定する（省略時は自動、明示した0は分割なし）。[測定・失敗記録](BENCHMARKS.md)を参照。
 
@@ -250,26 +250,26 @@ compinit
 
 ## CLI短縮オプション
 
-主要な実行引数には短縮形を用意している。既存の長い形式はそのまま利用できる。
+主要な実行引数には短縮形を用意している。既存の長い形式はそのまま利用できる。`run_tagger.sh` は引数を変換せず `run_tagger.ps1` へ渡すため、Linuxでも引数はPowerShell形式（`-Path`、`-Provider`、`-Server`、`-Client`など）で指定する。
 
 | 用途 | Linux / Bash | Windows / PowerShell |
 | --- | --- | --- |
-| 対象パス | `-p` / `--path` | `-p` / `-Path` |
-| GPU | `-g` / `--gpu` | `-g` / `-Gpu` |
-| 整理 | `-o` / `--organize` | `-o` / `-Organize` |
-| タグ付け | `-t` / `--tag` | `-t` / `-Tag` |
-| wallgen未整理 | `-x` / `--wallgen-unsorted` | `-x` / `-WallgenUnsorted` |
-| 強制再推論 | `-f` / `--force` | `-f` / `-Force` |
-| 再帰検索 | `-r` / `--recursive` | `-r` / `-Recursive` |
-| 再帰検索OFF | `-n` / `--no-recursive` | `-n` / `-NoRecursive` |
-| バッチサイズ | `-b` / `--batch-size` | `-b` / `-BatchSize` |
-| 低メモリモード | `-lm` / `--low-memory` | `-lm` / `-LowMemory` |
-| モデルプロファイル | `-m` / `--model-profile` | `-m` / `-ModelProfile` |
-| Server | `-S` / `--server` | `-s` / `-Server` |
-| Client | `-K` / `--client` | `-c` / `-Client` |
-| Help | `-h` / `--help` | `-h` / `-Help` |
+| 対象パス | `-p` / `-Path` | `-p` / `-Path` |
+| GPU | `-g` / `-Gpu` | `-g` / `-Gpu` |
+| 整理 | `-o` / `-Organize` | `-o` / `-Organize` |
+| タグ付け | `-t` / `-Tag` | `-t` / `-Tag` |
+| wallgen未整理 | `-x` / `-WallgenUnsorted` | `-x` / `-WallgenUnsorted` |
+| 強制再推論 | `-f` / `-Force` | `-f` / `-Force` |
+| 再帰検索 | `-r` / `-Recursive` | `-r` / `-Recursive` |
+| 再帰検索OFF | `-n` / `-NoRecursive` | `-n` / `-NoRecursive` |
+| バッチサイズ | `-b` / `-BatchSize` | `-b` / `-BatchSize` |
+| 低メモリモード | `-lm` / `-LowMemory` | `-lm` / `-LowMemory` |
+| モデルプロファイル | `-m` / `-ModelProfile` | `-m` / `-ModelProfile` |
+| Server | `-s` / `-Server` | `-s` / `-Server` |
+| Client | `-c` / `-Client` | `-c` / `-Client` |
+| Help | `-h` / `-Help` | `-h` / `-Help` |
 
-低メモリモード（LM）は、起動時にRAMが16GiB未満 **または** 選択GPUのメモリが8GiB未満なら自動有効化する（OR条件、境界値ちょうどなら無効）。GPUメモリは**独立したGPU用メモリを持つdGPUでは専用VRAMのみ、iGPUでは共有GPUメモリのみ**を採用し、専用と共有を合算しない。Intel iGPUが互換性のために報告する128MiBなどの専用VRAM表示は、独立したGPU用メモリとみなさない。LinuxではDRM/OpenVINO、WindowsではDXGI/OpenVINOから検出する。容量が検出できない場合は判定できた側の条件のみ適用し、`-lm` / `--low-memory` で手動強制もできる。CPUのみの実行ではRAM条件だけを確認する。
+低メモリモード（LM）は、起動時にRAMが16GiB未満 **または** 選択GPUのメモリが8GiB未満なら自動有効化する（OR条件、境界値ちょうどなら無効）。GPUメモリは**独立したGPU用メモリを持つdGPUでは専用VRAMのみ、iGPUでは共有GPUメモリのみ**を採用し、専用と共有を合算しない。Intel iGPUが互換性のために報告する128MiBなどの専用VRAM表示は、独立したGPU用メモリとみなさない。LinuxではDRM/OpenVINO、WindowsではDXGI/OpenVINOから検出する。容量が検出できない場合は判定できた側の条件のみ適用し、`-lm` / `-LowMemory` で手動強制もできる。CPUのみの実行ではRAM条件だけを確認する。
 
 LMではモデル・GPU実行プロバイダ・演算精度を維持したまま、バッチサイズを1、画像読込ワーカーを0へ固定する。Serverでは同時処理数と受信バッチ上限も1に制限する。`-b` / `-w` の指定より優先し、解除条件を満たす環境では従来どおり動作する。HD Graphics 530でultraをOpenVINO FP32実行した際、batch=4でメモリ不足、batch=1で動作した実例に対応する。
 
@@ -348,12 +348,12 @@ PyPI版を使用できない場合は、[NVIDIA TensorRT 10ダウンロード](h
 Hugging Faceのgated modelを利用する前のログイン：
 
 ~~~bash
-./run_tagger.sh --login
+./run_tagger.sh -Login
 ~~~
 
 Windows PowerShellでは`.\run_tagger.ps1 -Login`を実行する。
 
-`ultra`はONNX本体の公開リポジトリとは別に、タグと前処理データを`animetimm/convnextv2_huge.dbv4-full`から取得する。利用前に[モデルページ](https://huggingface.co/animetimm/convnextv2_huge.dbv4-full)で利用条件に同意し、同意したアカウントで`--login`を実行する。401が出る場合は、そのアカウントにアクセス権があるか確認する。
+`ultra`はONNX本体の公開リポジトリとは別に、タグと前処理データを`animetimm/convnextv2_huge.dbv4-full`から取得する。利用前に[モデルページ](https://huggingface.co/animetimm/convnextv2_huge.dbv4-full)で利用条件に同意し、同意したアカウントで`-Login`を実行する。401が出る場合は、そのアカウントにアクセス権があるか確認する。
 `ultra`などのアクセス確認で401が返った場合は、モデルページを開いて再ログインを促し、同じ実行内でアクセスを再確認する。利用条件への同意や管理者承認がまだ完了していない場合は、案内を表示して停止する。
 
 リポジトリ内の`venv_*`と`.venv`を探索し、PythonとHugging Face CLIが実際に起動する環境を再利用する。壊れた環境はスキップし、`hf`起動ファイルがなくてもPythonからCLIを呼び出す。CLIが不足する場合は既存の起動可能な環境へ`huggingface_hub`だけを追加・更新し、環境がなければ軽量な`venv_login`を作成する。ログインにGPU・推論ライブラリの導入は不要。ブラウザで作成したread権限のtokenを入力すると、認証情報は`.dbv4/huggingface/token`へ保存され、ログイン後は推論を実行せず終了する。
@@ -367,35 +367,35 @@ Windows PowerShellでは`.\run_tagger.ps1 -Login`を実行する。
 モデルプロファイル指定：
 
 ~~~bash
-./run_tagger.sh -g --model-profile high -p /path/to/images
+./run_tagger.sh -Gpu -ModelProfile high -Path /path/to/images
 ~~~
 
 フォルダ整理：
 
 ~~~bash
-./run_tagger.sh --organize -p /path/to/images
+./run_tagger.sh -Organize -Path /path/to/images
 ~~~
 
 推論サーバー：
 
 ~~~bash
-./run_tagger.sh --server -g --model-profile balanced
+./run_tagger.sh -Server -Gpu -ModelProfile balanced
 ~~~
 
 クライアント：
 
 ~~~bash
-./run_tagger.sh --client --host 192.168.1.10 -p /path/to/images --organize
+./run_tagger.sh -Client -HostIP 192.168.1.10 -Path /path/to/images -Organize
 ~~~
 
-Clientも`--batch-size`（既定4）で複数画像を1回の通信と推論にまとめられる。ServerとClientの両方をこの機能に対応する版へ更新し、Serverを再起動すること。古いServerに接続した場合は自動的に1枚ずつ処理する。モデルの入力が固定バッチ1枚なら、Clientも1枚ずつ処理する。
+Clientも`-BatchSize`（既定4）で複数画像を1回の通信と推論にまとめられる。ServerとClientの両方をこの機能に対応する版へ更新し、Serverを再起動すること。古いServerに接続した場合は自動的に1枚ずつ処理する。モデルの入力が固定バッチ1枚なら、Clientも1枚ずつ処理する。
 Clientは最大2バッチの通信を並行させ、次のバッチのアップロードと前のバッチの推論・タグ書き込みを重ねる。バッチ推論に非対応の場合、この先読みは行わない。
-既定の`client_upload_mode: "preprocessed"`では、ClientがServerと同じ前処理を実行し、モデル入力のfloat32テンソルを可逆圧縮して送る。前処理の照合結果が一致した形式は元画像送信と同じテンソルが推論に渡る。Client側のCPU負荷を抑えたい場合は`"original"`を選ぶ。既存の`config.json`に`"original"`が保存されている場合、その設定は自動変更されない。Bashでは`-U p`、PowerShellでは`-um p`で今回だけ前処理済み転送を選べる。`o`で元画像送信を選べる。JPEG等のコーデック版差がある画像は結果を保つため元画像で送る。前処理済みモードには対応するServerが必要。前処理自体が一致しない場合はClient仮想環境内のPillow・NumPy・AVIFプラグインをServerの版へ自動更新してClientを再起動する。準備・再照合・転送のいずれかで前処理済みモードを使用できなければ理由を警告し、元画像送信で処理を続ける。
+既定の`client_upload_mode: "preprocessed"`では、ClientがServerと同じ前処理を実行し、モデル入力のfloat32テンソルを可逆圧縮して送る。前処理の照合結果が一致した形式は元画像送信と同じテンソルが推論に渡る。Client側のCPU負荷を抑えたい場合は`"original"`を選ぶ。既存の`config.json`に`"original"`が保存されている場合、その設定は自動変更されない。Bash・PowerShellとも`-um p`で今回だけ前処理済み転送を選べる。`o`で元画像送信を選べる。JPEG等のコーデック版差がある画像は結果を保つため元画像で送る。前処理済みモードには対応するServerが必要。前処理自体が一致しない場合はClient仮想環境内のPillow・NumPy・AVIFプラグインをServerの版へ自動更新してClientを再起動する。準備・再照合・転送のいずれかで前処理済みモードを使用できなければ理由を警告し、元画像送信で処理を続ける。
 新しいClientとServer間のバッチ応答は、サイズが大きい場合にgzipで圧縮する。古いServerからの非圧縮応答も引き続き利用できる。圧縮を有効にするにはServerの更新と再起動が必要。
 バッチ応答の待ち時間は`client_batch_timeout`（既定120秒）と`client_timeout × バッチ枚数`の大きい方を使う。初回のGPU推論が期限切れになった場合は、その実行中の残りを1枚ずつ再試行する。
 固定batch 1の単画像通信は`client_timeout`（既定15秒）を使う。WindowsのIntel UHD 630でultraをncnn実行すると1枚約140秒かかったため、クライアントの`config.json`で`client_timeout`と`client_batch_timeout`を例えば300秒に設定する。300秒設定で原画像・前処理済み転送のXMP一致を確認した。
 
-Intel OpenVINOを使用する場合は既存の --gpu 経路を維持し、openvino_gpu_device に使用デバイスを指定できるぞ。
+Intel OpenVINOを使用する場合は既存の -Gpu 経路を維持し、openvino_gpu_device に使用デバイスを指定できるぞ。
 Intel GPUの計算精度はFP32を指定する。モデルのFP32出力形式だけでは内部FP16演算を防げないため、OpenVINOの `INFERENCE_PRECISION_HINT=f32` を設定する。
 追加のGPU指定にも短縮形を使える。実行プロバイダは`-ep`、WebGPUは`-wg`、GPU番号は`-gi`、DirectML番号は`-di`、WebGPU番号は`-wi`、対象ベンダーは`-tv`、OpenVINOデバイスは`-od`、TensorRTライブラリ場所は`-td`。Bash・PowerShell・Python CLIで同じ短縮形を使える。
 
@@ -517,15 +517,15 @@ Nintendo Switchの実機調査: [Issue #18](https://github.com/SyameimaruKoa/dbv
 ## wallgen未整理モード (`-x`)
 
 [wallgen-env](https://github.com/SyameimaruKoa/wallgen-env) の「未整理」内にある対象フォルダを指定して使う整理モードです。「未整理」フォルダ自体は指定しません。
-`-x` / `--wallgen-unsorted` で末端フォルダを判定し、移動下限以上の画像があれば、そのフォルダの全画像を最大レーティングの移動先へ移します。
+`-x` / `-WallgenUnsorted` で末端フォルダを判定し、移動下限以上の画像があれば、そのフォルダの全画像を最大レーティングの移動先へ移します。
 例えば `未整理/作者` を指定すると、`未整理/作者/作品.jpg` を `未整理/作者_R-15_0/作品.jpg` へ移し、空になった末端フォルダを削除します。
 `条件未満` フォルダは従来どおり画像ごとに判定します。振り分け済みの `元フォルダ名_R-〜` は再スキャンから除外します。
 
-移動下限は既定で `R-15_0`。`config.json` の `wallgen_move_min_rating`、または CLI の `--wallgen-move-min-rating` で変更できます（CLI優先）。
+移動下限は既定で `R-15_0`。`config.json` の `wallgen_move_min_rating`、または CLI の `-WallgenMoveMinRating` で変更できます（CLI優先）。
 指定できる値は `R-00`、`R-15_0`〜`R-15_4`、`R-17_0`〜`R-17_4`、`R-18` です。
 
 ```sh
-./run_tagger.sh -x --wallgen-move-min-rating R-17_0 -p /path/to/未整理/作者
+./run_tagger.sh -x -WallgenMoveMinRating R-17_0 -Path /path/to/未整理/作者
 ```
 
-PowerShellでも `-x` / `--wallgen-unsorted` と `--wallgen-move-min-rating` を使用できます。
+PowerShellでも `-x` / `-WallgenUnsorted` と `-WallgenMoveMinRating` を使用できます。

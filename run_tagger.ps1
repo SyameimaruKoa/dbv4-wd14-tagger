@@ -88,18 +88,6 @@
     【クライアントモード】 (スイッチ)
     クライアントとして動作し、指定したサーバーへ画像を送信する。
 
-.PARAMETER ForceIntel
-    【Intel強制】 (スイッチ, 別名 -I)
-    Intel(OpenVINO)バックエンドを明示指定する。
-
-.PARAMETER ForceNvidia
-    【NVIDIA強制】 (スイッチ, 別名 -N)
-    NVIDIA(CUDA/TensorRT)バックエンドを明示指定する。
-
-.PARAMETER ForceAmd
-    【AMD強制】 (スイッチ, 別名 -A)
-    LinuxのAMD(ROCm/MIGraphX)バックエンドを明示指定する。
-
 .PARAMETER HostIP
     【ホストIP】 (文字列)
     サーバーのIPアドレス。
@@ -203,6 +191,7 @@ param (
     [switch]$NoReport,
     [Alias('r')]
     [switch]$Recursive,
+    [Alias('n')]
     [switch]$NoRecursive,
     [Alias('q')]
     [Nullable[float]]$Thresh,
@@ -226,14 +215,8 @@ param (
     [switch]$Force,
     [Alias('s')]
     [switch]$Server,
-    [Alias('c', 'K')]
+    [Alias('c')]
     [switch]$Client,
-    [Alias('I')]
-    [switch]$ForceIntel,
-    [Alias('N')]
-    [switch]$ForceNvidia,
-    [Alias('A')]
-    [switch]$ForceAmd,
     [Alias('j', 'HostName')]
     [string]$HostIP,
     [Alias('u')]
@@ -246,12 +229,15 @@ param (
     [ValidateSet(2, 4, 6)]
     [Alias('v')]
     [int]$SensitiveSplitMode,
+    [Alias('a')]
     [switch]$RecordRatio,
+    [Alias('k')]
     [switch]$NoRecordRatio,
 
     # Old params
     [Alias('d')]
     [float]$RatingThresh,
+    [Alias('i')]
     [switch]$IgnoreSensitive,
 
     [Alias('h')]
@@ -358,14 +344,13 @@ function Show-Help {
     Write-Host "値を指定しないスイッチ:" -ForegroundColor Yellow
     Write-Host "    -ws                 WSL Linuxコンテナで実行（初回は自動セットアップ）"
     Write-Host "    -pr                 モデル・Providerの起動検証のみ"
-    Write-Host "    -s / -c / -K / -lo  Server / Client / Hugging Faceログイン"
-    Write-Host "    -I / -N / -A        Intel / NVIDIA / AMDを強制"
+    Write-Host "    -s / -c / -lo       Server / Client / Hugging Faceログイン"
     Write-Host "    -g / -wg            GPU自動判別 / WebGPU"
     Write-Host "    -o / -t / -x        整理 / タグ付け併用 / wallgen未整理"
-    Write-Host "    -r                 再帰検索ON（OFFは -NoRecursive）"
+    Write-Host "    -r / -n            再帰検索ON / OFF"
     Write-Host "    -z / -f            レポートなし / 強制再解析"
-    Write-Host "  ★ -RecordRatio / -NoRecordRatio  RAWスコア記録ON / OFF（既定 ON、config.jsonで変更可）"
-    Write-Host "    -IgnoreSensitive / -h  旧センシティブ判定 / ヘルプ"
+    Write-Host "  ★ -a RAWスコア記録ON / -k OFF（既定 ON、config.jsonで変更可）"
+    Write-Host "    -i / -h            旧センシティブ判定 / ヘルプ"
     Write-Host ""
     Write-Host "★ は初期設定。-um未指定時は既存config.jsonの設定を使用。"
     Write-Host "  ★ 通常解析ではタグ付けとレポート作成が有効（-oでタグ付けOFF、-zでレポートOFF）。"
@@ -1268,13 +1253,6 @@ if ($WebGpu) {
     if ($Provider -and $Provider -ne 'webgpu') { throw '-WebGpu conflicts with -Provider' }
     $Provider = 'webgpu'
 }
-$ForcedBackends = @()
-if ($ForceIntel) { $ForcedBackends += 'intel' }
-if ($ForceNvidia) { $ForcedBackends += 'nvidia' }
-if ($ForceAmd) { $ForcedBackends += 'amd' }
-if ($ForcedBackends.Count -gt 1) { throw '-I / -N / -A は同時に指定できません。' }
-if ($Provider -and $ForcedBackends.Count -gt 0) { throw '-Provider と -I / -N / -A は同時に指定できません。' }
-
 $AutoSelection = $null
 $BackendMode = $null
 $Gpu = $false
@@ -1287,23 +1265,6 @@ if ($Provider) {
         throw 'ROCm/MIGraphXは-WslまたはLinux版で使用してください。'
     }
     $Gpu = $BackendMode -notin @('cpu', 'client')
-}
-elseif ($ForcedBackends.Count -eq 1) {
-    switch ($ForcedBackends[0]) {
-        'intel' {
-            $BackendMode = 'intel'
-            $Provider = 'intel'
-        }
-        'nvidia' {
-            $BackendMode = 'nvidia'
-            if ($IsWindowsOS) { $Provider = 'cuda' }
-        }
-        'amd' {
-            if ($IsWindowsOS) { throw 'ROCm/MIGraphXは-WslまたはLinux版で使用してください。' }
-            $BackendMode = 'amd'
-        }
-    }
-    $Gpu = $true
 }
 if ($Client) {
     $BackendMode = 'client'
