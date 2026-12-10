@@ -48,12 +48,12 @@ class GPUInitializationTests(unittest.TestCase):
         fallback = "if ($Candidate -eq 'tensorrt' -and"
         fallback_position = launcher.index(fallback)
         next_candidate_position = launcher.index(
-            'Write-Warning "${Candidate}を利用できないため、次の候補を確認します。"',
+            'Write-Warning "${Candidate}の起動検証に失敗しました。"',
             fallback_position,
         )
         fallback_block = launcher[fallback_position:next_candidate_position]
         self.assertIn("-SelectedProvider 'cuda'", fallback_block)
-        self.assertIn('$VenvPython = $CandidatePython', fallback_block)
+        self.assertIn('-PythonExecutable $CandidatePython', fallback_block)
         self.assertNotIn('Prepare-Environment', fallback_block)
         self.assertIn('Show-TensorRtInstallInstructions', fallback_block)
         self.assertIn('https://developer.nvidia.com/tensorrt/download/10x', launcher)
@@ -250,12 +250,15 @@ class GPUInitializationTests(unittest.TestCase):
                 dll.assert_called_once_with(str(libs/'openvino.dll'))
                 self.assertIn(dll_dir.return_value, gpu._RUNTIME_HANDLES)
 
-    @unittest.skipUnless(os.name == "posix" and shutil.which("bash") and Path("/usr/bin/python3").is_file(), "POSIX Bash launcher")
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash") and shutil.which("pwsh") and Path("/usr/bin/python3").is_file(), "POSIX Bash launcher")
     def test_bash_launcher_forwards_provider_indices_and_exit_status(self):
+        # run_tagger.sh is a thin pwsh wrapper: copy the ps1 alongside it and
+        # invoke it with ps1-style arguments (-Provider, -GpuIndex, ...).
         source = Path(app.SCRIPT_DIR)/'run_tagger.sh'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             launcher = root/'run_tagger.sh'; launcher.write_bytes(source.read_bytes())
+            (root/'run_tagger.ps1').write_bytes((Path(app.SCRIPT_DIR)/'run_tagger.ps1').read_bytes())
             log = root/'args.json'
             python_stub = "#!/usr/bin/python3\nimport sys, json, os\nif sys.argv[1] == '-c':\n print('13' if 'version_info.minor' in sys.argv[2] else '')\nelse:\n json.dump(sys.argv[1:], open(os.environ['GPU_TEST_ARGS'], 'w')); sys.exit(7)\n"
             for name in ['venv_gpu', 'venv_webgpu', 'venv_intel', 'venv_std']:
@@ -263,16 +266,20 @@ class GPUInitializationTests(unittest.TestCase):
                 for name2, content in [('python', python_stub), ('pip', '#!/bin/sh\nexit 0\n')]:
                     exe = bindir/name2; exe.write_text(content); exe.chmod(0o755)
             env = dict(os.environ, GPU_TEST_ARGS=str(log), HF_HOME=str(root/'hf'))
-            for provider, options in [('cuda', ['-gi','2']), ('intel',['-od','GPU.1']),
-                                      ('webgpu',['-wi','1','-tv','intel'])]:
+            for provider, options, expected in [
+                    ('cuda', ['-GpuIndex', '2'], [('--gpu-index', '2')]),
+                    ('intel', ['-OpenVinoDevice', 'GPU.1'], [('--openvino-device', 'GPU.1')]),
+                    ('webgpu', ['-WebGpuDeviceIndex', '1', '-TargetVendor', 'intel'],
+                     [('--webgpu-device-index', '1'), ('--target-vendor', 'intel')])]:
                 with self.subTest(provider=provider):
-                    result = subprocess.run(['bash', str(launcher), '-ep', provider, *options, '/tmp/images with spaces'],
+                    result = subprocess.run(['bash', str(launcher), '-Provider', provider, *options,
+                                             '-Path', '/tmp/images with spaces'],
                                             env=env, capture_output=True, text=True, timeout=20)
                     self.assertEqual(result.returncode, 7, result.stdout+result.stderr)
                     args = json.loads(log.read_text())
                     self.assertEqual(args[args.index('--provider')+1], provider)
-                    for option in options:
-                        self.assertIn(option, args)
+                    for flag, value in expected:
+                        self.assertEqual(args[args.index(flag)+1], value)
                     self.assertIn('/tmp/images with spaces', args)
 
     def _load_with_profile(self, executed, active=None):

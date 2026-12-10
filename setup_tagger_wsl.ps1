@@ -148,14 +148,14 @@ if ($Interactive -or $ApplicationArgs -contains '--login') {
     $ContainerArgs += '--interactive'
 }
 if ($DataPath) {
-    $DataItem = Get-Item -LiteralPath $DataPath
+    $DataItem = Get-Item -LiteralPath $DataPath -Force
     if (-not $DataItem.PSIsContainer -or $DataItem.FullName.Contains(',')) {
         throw '-DataPathにはカンマを含まない既存のディレクトリを指定してください。'
     }
     $ContainerArgs += @('--mount', "type=bind,source=$($DataItem.FullName),target=/workspace/.dbv4")
 }
 if ($GpuRuntimePath) {
-    $RuntimeItem = Get-Item -LiteralPath $GpuRuntimePath
+    $RuntimeItem = Get-Item -LiteralPath $GpuRuntimePath -Force
     if (-not $RuntimeItem.PSIsContainer -or $RuntimeItem.FullName.Contains(',')) {
         throw '-GpuRuntimePathにはカンマを含まない既存のディレクトリを指定してください。'
     }
@@ -169,7 +169,7 @@ if ($Server) {
 }
 $InputPath = $null
 if ($Path) {
-    $Item = Get-Item -LiteralPath $Path
+    $Item = Get-Item -LiteralPath $Path -Force
     if ($Item.PSIsContainer) {
         $MountPath = $Item.FullName
         $InputPath = '/images'
