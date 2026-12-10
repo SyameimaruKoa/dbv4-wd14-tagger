@@ -88,6 +88,18 @@
     【クライアントモード】 (スイッチ)
     クライアントとして動作し、指定したサーバーへ画像を送信する。
 
+.PARAMETER ForceIntel
+    【Intel強制】 (スイッチ, 別名 -I)
+    Intel(OpenVINO)バックエンドを明示指定する。
+
+.PARAMETER ForceNvidia
+    【NVIDIA強制】 (スイッチ, 別名 -N)
+    NVIDIA(CUDA/TensorRT)バックエンドを明示指定する。
+
+.PARAMETER ForceAmd
+    【AMD強制】 (スイッチ, 別名 -A)
+    LinuxのAMD(ROCm/MIGraphX)バックエンドを明示指定する。
+
 .PARAMETER HostIP
     【ホストIP】 (文字列)
     サーバーのIPアドレス。
@@ -191,7 +203,6 @@ param (
     [switch]$NoReport,
     [Alias('r')]
     [switch]$Recursive,
-    [Alias('n')]
     [switch]$NoRecursive,
     [Alias('q')]
     [Nullable[float]]$Thresh,
@@ -215,8 +226,14 @@ param (
     [switch]$Force,
     [Alias('s')]
     [switch]$Server,
-    [Alias('c')]
+    [Alias('c', 'K')]
     [switch]$Client,
+    [Alias('I')]
+    [switch]$ForceIntel,
+    [Alias('N')]
+    [switch]$ForceNvidia,
+    [Alias('A')]
+    [switch]$ForceAmd,
     [Alias('j', 'HostName')]
     [string]$HostIP,
     [Alias('u')]
@@ -229,15 +246,12 @@ param (
     [ValidateSet(2, 4, 6)]
     [Alias('v')]
     [int]$SensitiveSplitMode,
-    [Alias('a')]
     [switch]$RecordRatio,
-    [Alias('k')]
     [switch]$NoRecordRatio,
 
     # Old params
     [Alias('d')]
     [float]$RatingThresh,
-    [Alias('i')]
     [switch]$IgnoreSensitive,
 
     [Alias('h')]
@@ -344,13 +358,14 @@ function Show-Help {
     Write-Host "値を指定しないスイッチ:" -ForegroundColor Yellow
     Write-Host "    -ws                 WSL Linuxコンテナで実行（初回は自動セットアップ）"
     Write-Host "    -pr                 モデル・Providerの起動検証のみ"
-    Write-Host "    -s / -c / -lo       Server / Client / Hugging Faceログイン"
+    Write-Host "    -s / -c / -K / -lo  Server / Client / Hugging Faceログイン"
+    Write-Host "    -I / -N / -A        Intel / NVIDIA / AMDを強制"
     Write-Host "    -g / -wg            GPU自動判別 / WebGPU"
     Write-Host "    -o / -t / -x        整理 / タグ付け併用 / wallgen未整理"
-    Write-Host "    -r / -n            再帰検索ON / OFF"
+    Write-Host "    -r                 再帰検索ON（OFFは -NoRecursive）"
     Write-Host "    -z / -f            レポートなし / 強制再解析"
-    Write-Host "  ★ -a RAWスコア記録ON / -k OFF（既定 ON、config.jsonで変更可）"
-    Write-Host "    -i / -h            旧センシティブ判定 / ヘルプ"
+    Write-Host "  ★ -RecordRatio / -NoRecordRatio  RAWスコア記録ON / OFF（既定 ON、config.jsonで変更可）"
+    Write-Host "    -IgnoreSensitive / -h  旧センシティブ判定 / ヘルプ"
     Write-Host ""
     Write-Host "★ は初期設定。-um未指定時は既存config.jsonの設定を使用。"
     Write-Host "  ★ 通常解析ではタグ付けとレポート作成が有効（-oでタグ付けOFF、-zでレポートOFF）。"
@@ -391,7 +406,7 @@ function Show-Help {
     Write-Host "    .\run_tagger.ps1 -p C:\Images -o -t -g"
     Write-Host ""
     Write-Host "    # highプロファイル＋RAWスコア記録有効"
-    Write-Host "    .\run_tagger.ps1 -p C:\Images -g -m high -a"
+    Write-Host "    .\run_tagger.ps1 -p C:\Images -g -m high -RecordRatio"
     Write-Host ""
     Write-Host "    # 推論スキップ高速再整理（DBV4 RAWスコアを利用）"
     Write-Host "    .\run_tagger.ps1 -p C:\Images -o -m balanced"
@@ -399,6 +414,16 @@ function Show-Help {
 }
 
 if ($Help -or ($Wsl -and $WslAction -eq 'Help') -or ($RemainingArgs -contains '--help') -or ($RemainingArgs -contains '-h')) { Show-Help; exit }
+#endregion
+
+#region Shared paths and platform detection
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$PythonScript = Join-Path $ScriptDir "embed_tags_universal.py"
+$PortableDataDir = Join-Path $ScriptDir ".dbv4"
+$IsWindowsOS = $true
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    if ([System.OperatingSystem]::IsLinux()) { $IsWindowsOS = $false }
+}
 #endregion
 
 #region Shared application arguments
@@ -526,101 +551,150 @@ if ($Wsl) {
     & (Join-Path $PSScriptRoot 'setup_tagger_wsl.ps1') @SetupArgs
     exit $LASTEXITCODE
 }
-if ($Provider -in @('rocm', 'migraphx')) { throw 'ROCm/MIGraphXは-WslまたはLinux版で使用してください。' }
 #endregion
 
 #region Environment Setup
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$PythonScript = Join-Path $ScriptDir "embed_tags_universal.py"
-$PortableDataDir = Join-Path $ScriptDir ".dbv4"
-$env:DBV4_DATA_DIR = $PortableDataDir
-$env:HF_HOME = Join-Path $PortableDataDir "huggingface"
-$env:HF_HUB_CACHE = Join-Path $env:HF_HOME "hub"
-$env:HF_XET_CACHE = Join-Path $env:HF_HOME "xet"
-$env:HF_TOKEN_PATH = Join-Path $env:HF_HOME "token"
-$env:PIP_CACHE_DIR = Join-Path $PortableDataDir "pip-cache"
-$env:TENSORRT_ENGINE_CACHE_DIR = Join-Path $PortableDataDir "tensorrt-engine-cache"
-foreach ($PortableDirectory in @(
-    $env:HF_HOME,
-    $env:HF_HUB_CACHE,
-    $env:HF_XET_CACHE,
-    $env:PIP_CACHE_DIR,
-    $env:TENSORRT_ENGINE_CACHE_DIR,
-    (Join-Path $PortableDataDir "runtime")
-)) {
-    New-Item -ItemType Directory -Path $PortableDirectory -Force | Out-Null
+function Initialize-StoragePaths {
+    if (-not $IsWindowsOS) {
+        $TemporaryDirectory = '/tmp'
+        if (-not (Test-Path -LiteralPath $TemporaryDirectory -PathType Container)) {
+            throw '一時フォルダ /tmp を使用できません。'
+        }
+        $ProbeFile = Join-Path $TemporaryDirectory ('.dbv4-write-' + [guid]::NewGuid().ToString('N'))
+        try {
+            [IO.File]::WriteAllText($ProbeFile, '')
+        }
+        catch {
+            throw '一時フォルダ /tmp を使用できません。'
+        }
+        finally {
+            Remove-Item -LiteralPath $ProbeFile -Force -ErrorAction SilentlyContinue
+        }
+        $env:TMPDIR = $TemporaryDirectory
+        $env:TMP = $TemporaryDirectory
+        $env:TEMP = $TemporaryDirectory
+    }
+
+    $env:DBV4_DATA_DIR = $PortableDataDir
+    $env:HF_HOME = Join-Path $PortableDataDir "huggingface"
+    $env:HF_HUB_CACHE = Join-Path $env:HF_HOME "hub"
+    $env:HF_XET_CACHE = Join-Path $env:HF_HOME "xet"
+    $env:HF_TOKEN_PATH = Join-Path $env:HF_HOME "token"
+    $env:PIP_CACHE_DIR = Join-Path $PortableDataDir "pip-cache"
+    $env:TENSORRT_ENGINE_CACHE_DIR = Join-Path $PortableDataDir "tensorrt-engine-cache"
+    foreach ($PortableDirectory in @(
+        $env:HF_HOME,
+        $env:HF_HUB_CACHE,
+        $env:HF_XET_CACHE,
+        $env:PIP_CACHE_DIR,
+        $env:TENSORRT_ENGINE_CACHE_DIR,
+        (Join-Path $PortableDataDir "runtime")
+    )) {
+        try {
+            New-Item -ItemType Directory -Path $PortableDirectory -Force | Out-Null
+        }
+        catch {
+            throw "リポジトリ内データディレクトリを作成できません: $PortableDataDir"
+        }
+    }
+    Write-Host "[INFO] ポータブルデータ保存先: $PortableDataDir"
+}
+Initialize-StoragePaths
+
+function Find-SupportedPython {
+    param ([bool]$Windows)
+    $Candidates = if ($Windows) {
+        @('python', 'python3.13', 'python3.12', 'python3.11', 'python3.10')
+    }
+    else {
+        @('python3', 'python3.13', 'python3.12', 'python3.11', 'python3.10')
+    }
+    foreach ($Candidate in $Candidates) {
+        if (-not (Get-Command $Candidate -ErrorAction SilentlyContinue)) { continue }
+        $Version = & $Candidate -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $Version) { continue }
+        $Parts = "$Version".Trim().Split('.')
+        if ($Parts.Count -lt 2) { continue }
+        if ([int]$Parts[0] -eq 3 -and [int]$Parts[1] -le 13) { return $Candidate }
+    }
+    return $null
 }
 
-$IsWindowsOS = $true
-if ($PSVersionTable.PSVersion.Major -ge 6) {
-    if ([System.OperatingSystem]::IsLinux()) { $IsWindowsOS = $false }
+function Get-BackendMode {
+    param ([string]$SelectedProvider)
+    switch ($SelectedProvider) {
+        'tensorrt' { return 'nvidia' }
+        'cuda' { return 'nvidia' }
+        'intel' { return 'intel' }
+        'migraphx' { return 'amd' }
+        'rocm' { return 'amd' }
+        'webgpu' { return 'webgpu' }
+        'ncnn' { return 'ncnn' }
+        'directml' { return 'directml' }
+        default { return 'cpu' }
+    }
+}
+
+function Get-VenvName {
+    param ([string]$SelectedProvider, [string]$BackendMode, [bool]$IsClient, [bool]$Windows)
+    if ($IsClient) { return 'venv_client' }
+    if ($Windows) {
+        if ($SelectedProvider) { return "venv_$SelectedProvider" }
+        if ($BackendMode -eq 'directml') { return 'venv_directml' }
+        return 'venv_std'
+    }
+    switch ($SelectedProvider) {
+        'cpu' { return 'venv_std' }
+        'cuda' { return 'venv_gpu' }
+        'tensorrt' { return 'venv_gpu' }
+        'intel' { return 'venv_intel' }
+        'webgpu' { return 'venv_webgpu' }
+        'ncnn' { return 'venv_ncnn' }
+        'migraphx' { return 'venv_migraphx' }
+        'rocm' { return 'venv_rocm' }
+    }
+    switch ($BackendMode) {
+        'amd' { return 'venv_amd' }
+        'nvidia' { return 'venv_gpu' }
+        'intel' { return 'venv_intel' }
+        'webgpu' { return 'venv_webgpu' }
+        'ncnn' { return 'venv_ncnn' }
+        default { return 'venv_std' }
+    }
 }
 
 function Prepare-Environment {
-    param ([bool]$UseGpu, [bool]$IsClient, [string]$SelectedProvider)
-    $ExtraPackages = @()
-
-    if ($IsClient) {
-        $EnvName = "Client (軽量)"
-        $TargetVenv = Join-Path $ScriptDir "venv_client"
-        $OnnxPackage = "onnxruntime"
+    param ([bool]$UseGpu, [bool]$IsClient, [string]$SelectedProvider, [string]$BackendMode)
+    if (-not $BackendMode) {
+        $BackendMode = if ($IsClient) { 'client' } else { Get-BackendMode $SelectedProvider }
     }
-    else {
-        if ($SelectedProvider) {
-            $EnvName = $SelectedProvider
-            $TargetVenv = Join-Path $ScriptDir "venv_$SelectedProvider"
-            switch ($SelectedProvider) {
-                'cpu' { $OnnxPackage = 'onnxruntime' }
-                'cuda' { $OnnxPackage = 'onnxruntime-gpu[cuda,cudnn]<1.27' }
-                'tensorrt' {
-                    $OnnxPackage = 'onnxruntime-gpu[cuda,cudnn]<1.27'
-                    $ExtraPackages = @('tensorrt-cu12<11')
-                }
-                'intel' { $OnnxPackage = 'onnxruntime-openvino==1.24.1'; $ExtraPackages = @('openvino==2025.4.1') }
-                'webgpu' { $OnnxPackage = 'onnxruntime'; $ExtraPackages = @('onnxruntime-ep-webgpu') }
-                'ncnn' { $OnnxPackage = 'onnxruntime'; $ExtraPackages = @('ncnn') }
-                'directml' { $OnnxPackage = 'onnxruntime-directml' }
-            }
-        }
-        elseif ($IsWindowsOS -and $UseGpu) {
-            $EnvName = "GPU (DirectML)"
-            $TargetVenv = Join-Path $ScriptDir "venv_directml"
-            $OnnxPackage = "onnxruntime-directml"
-        }
-        else {
-            $EnvName = "Standard (CPU)"
-            $TargetVenv = Join-Path $ScriptDir "venv_std"
-            $OnnxPackage = "onnxruntime"
-        }
+    $VenvName = Get-VenvName -SelectedProvider $SelectedProvider -BackendMode $BackendMode -IsClient $IsClient -Windows $IsWindowsOS
+    $TargetVenv = Join-Path $ScriptDir $VenvName
+    $EnvName = if ($IsClient) { "Client (軽量)" } else { $VenvName }
+    if ($IsWindowsOS -and -not $IsClient -and -not $SelectedProvider) {
+        $EnvName = if ($BackendMode -eq 'directml' -and $UseGpu) { "GPU (DirectML)" } else { "Standard (CPU)" }
     }
 
     Write-Host "[INFO] 環境確認: $EnvName" -ForegroundColor Cyan
     if (Test-Path $TargetVenv) {
         $VenvPy = if ($IsWindowsOS) { Join-Path $TargetVenv "Scripts/python.exe" } else { Join-Path $TargetVenv "bin/python" }
-        try {
+        $verMinor = $null
+        if (Test-Path -LiteralPath $VenvPy -PathType Leaf) {
             $verMinor = & $VenvPy -c "import sys; print(sys.version_info.minor)" 2>$null
-            if ([int]$verMinor -ge 14) {
-                Write-Host "  -> 既存環境が PyPI非対応の Python 3.$verMinor です。再作成します..." -ForegroundColor Yellow
-                Remove-Item -Recurse -Force $TargetVenv
-            }
         }
-        catch {}
+        if ($LASTEXITCODE -ne 0 -or "$verMinor" -notmatch '^\d+$' -or [int]$verMinor -ge 14) {
+            Write-Host "  -> 既存環境が PyPI非対応の Python 3.$verMinor です。再作成します..." -ForegroundColor Yellow
+            Remove-Item -Recurse -Force $TargetVenv
+        }
     }
     if (-not (Test-Path $TargetVenv)) {
         Write-Host "  -> 仮想環境を作成中..." -ForegroundColor Yellow
-        $PyCmd = if ($IsWindowsOS) { "python" } else { "python3" }
-        try {
-            $sysVer = & $PyCmd -c "import sys; print(sys.version_info.minor)" 2>$null
-            if ([int]$sysVer -ge 14) {
-                foreach ($candidate in @("python3.13", "python3.12", "python3.11", "python3.10")) {
-                    if (Get-Command $candidate -ErrorAction SilentlyContinue) {
-                        $PyCmd = $candidate
-                        break
-                    }
-                }
-            }
+        $PyCmd = Find-SupportedPython -Windows $IsWindowsOS
+        if (-not $PyCmd) {
+            Write-Host "[ERROR] onnxruntime 等のライブラリは Python 3.14 以降のビルド(wheel)がPyPI上に存在しません。"
+            Write-Host "        Python 3.13 以下のバージョン (例: python3.13) をインストールしてください。"
+            throw 'サポート対象のPythonが見つかりません。'
         }
-        catch {}
         & $PyCmd -m venv $TargetVenv
         if ($LASTEXITCODE -ne 0) { throw "仮想環境の作成に失敗しました。" }
     }
@@ -636,20 +710,215 @@ function Prepare-Environment {
         $PipEx = Join-Path $Bin "pip"
     }
 
-    Write-Host "  -> ライブラリの確認・インストールを行います..." -ForegroundColor Yellow
-    $ReqFile = Join-Path $ScriptDir "requirements.txt"
-    if ($OnnxPackage) {
-        & $PipEx install -r $ReqFile $OnnxPackage @ExtraPackages -q | Out-Null
-    }
-    else {
-        & $PipEx install -r $ReqFile -q | Out-Null
+    if ($IsClient) {
+        & $PyEx -c "import huggingface_hub, numpy, PIL, onnxruntime" 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "[INFO] Clientは既存の仮想環境を再利用します: $VenvName"
+            return $PyEx
+        }
     }
 
+    Write-Host "  -> ライブラリの確認・インストールを行います..." -ForegroundColor Yellow
+    & $PipEx install --upgrade pip -q 2>$null | Out-Null
+    $ReqFile = Join-Path $ScriptDir "requirements.txt"
+
+    if ($IsWindowsOS) {
+        $ExtraPackages = @()
+        if ($IsClient) {
+            $OnnxPackage = 'onnxruntime'
+        }
+        else {
+            switch ($SelectedProvider) {
+                'cpu' { $OnnxPackage = 'onnxruntime' }
+                'cuda' { $OnnxPackage = 'onnxruntime-gpu[cuda,cudnn]<1.27' }
+                'tensorrt' {
+                    $OnnxPackage = 'onnxruntime-gpu[cuda,cudnn]<1.27'
+                    $ExtraPackages = @('tensorrt-cu12<11')
+                }
+                'intel' { $OnnxPackage = 'onnxruntime-openvino==1.24.1'; $ExtraPackages = @('openvino==2025.4.1') }
+                'webgpu' { $OnnxPackage = 'onnxruntime'; $ExtraPackages = @('onnxruntime-ep-webgpu') }
+                'ncnn' { $OnnxPackage = 'onnxruntime'; $ExtraPackages = @('ncnn') }
+                'directml' { $OnnxPackage = 'onnxruntime-directml' }
+                default {
+                    $OnnxPackage = if ($UseGpu) { 'onnxruntime-directml' } else { 'onnxruntime' }
+                }
+            }
+        }
+        if ($OnnxPackage) {
+            & $PipEx install -r $ReqFile $OnnxPackage @ExtraPackages -q | Out-Null
+        }
+        else {
+            & $PipEx install -r $ReqFile -q | Out-Null
+        }
+        if ($LASTEXITCODE -ne 0) { throw "依存パッケージのインストールに失敗しました。" }
+        return $PyEx
+    }
+
+    # Linux: 現行 run_tagger.sh のバックエンド別インストールを再現する
+    switch ($BackendMode) {
+        'client' {
+            & $PipEx install -r $ReqFile onnxruntime -q | Out-Null
+        }
+        'nvidia' {
+            $Architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+            if ($Architecture -eq 'Arm64') {
+                Write-Host "[INFO] ARM64 (Tegra / Jetson / Switch) 環境を検出しました。"
+                & $PipEx install -r $ReqFile onnxruntime-gpu -q 2>$null | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    & $PipEx install -r $ReqFile onnxruntime -q | Out-Null
+                }
+            }
+            else {
+                $NvidiaPackages = @('onnxruntime-gpu[cuda,cudnn]<1.27')
+                if ($SelectedProvider -eq 'tensorrt') {
+                    $NvidiaPackages += 'tensorrt-cu12<11'
+                }
+                & $PipEx install -r $ReqFile @NvidiaPackages -q | Out-Null
+            }
+        }
+        'intel' {
+            & $PipEx install -r $ReqFile 'onnxruntime-openvino==1.24.1' 'openvino==2025.4.1' -q | Out-Null
+        }
+        'webgpu' {
+            & $PipEx install -r $ReqFile onnxruntime onnxruntime-ep-webgpu -q | Out-Null
+        }
+        'ncnn' {
+            & $PipEx install -r $ReqFile onnxruntime ncnn -q | Out-Null
+        }
+        'amd' {
+            $FindLinks = @(
+                '-f', 'https://repo.radeon.com/rocm/manylinux/rocm-rel-6.4/',
+                '-f', 'https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.1/'
+            )
+            if ($SelectedProvider -eq 'migraphx') {
+                & $PipEx install -r $ReqFile onnxruntime-migraphx @FindLinks -q | Out-Null
+            }
+            elseif ($SelectedProvider -eq 'rocm') {
+                & $PipEx install -r $ReqFile onnxruntime-rocm @FindLinks -q | Out-Null
+            }
+            else {
+                & $PipEx install -r $ReqFile onnxruntime-rocm @FindLinks -q 2>$null | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    & $PipEx install -r $ReqFile onnxruntime-migraphx @FindLinks -q | Out-Null
+                }
+            }
+            if ($LASTEXITCODE -ne 0) { throw "AMDライブラリのインストールに失敗しました。" }
+            # Ubuntu等の新しいLinux環境では実行可能スタックのフラグが原因でロードエラーになるため解除する
+            $SoFile = Get-ChildItem -Path $TargetVenv -Recurse -Filter 'onnxruntime_pybind11_state.so' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($SoFile) {
+                if (Get-Command execstack -ErrorAction SilentlyContinue) {
+                    & execstack -c $SoFile.FullName
+                }
+                elseif (Get-Command patchelf -ErrorAction SilentlyContinue) {
+                    & patchelf --clear-execstack $SoFile.FullName
+                }
+                else {
+                    Write-Host "[ERROR] セキュリティ制約の回避に必要な execstack または patchelf が見つかりません。"
+                    Write-Host "        sudo apt install patchelf を実行してから再度お試しください。"
+                    throw "execstack/patchelf が見つかりません。"
+                }
+            }
+        }
+        default {
+            & $PipEx install -r $ReqFile onnxruntime -q | Out-Null
+        }
+    }
     if ($LASTEXITCODE -ne 0) { throw "依存パッケージのインストールに失敗しました。" }
     return $PyEx
 }
 
+function Get-LinuxGpuVendor {
+    try {
+        if (Test-Path -LiteralPath '/proc/device-tree/model') {
+            $Model = ([IO.File]::ReadAllText('/proc/device-tree/model')).Replace("`0", '')
+            if ($Model -match 'Nintendo Switch') { return 'switch' }
+        }
+    }
+    catch {}
+    try {
+        if (Test-Path -LiteralPath '/sys/devices/virtual/dmi/id/product_name') {
+            $ProductName = [IO.File]::ReadAllText('/sys/devices/virtual/dmi/id/product_name')
+            if ($ProductName -match 'PlayStation.?4|PS4') { return 'ps4' }
+        }
+    }
+    catch {}
+    # Tegra SoC (Jetson 等) の検出
+    if ((Test-Path -LiteralPath '/dev/nvhost-gpu') -or (Test-Path -LiteralPath '/dev/nvhost-ctrl-gpu') -or
+        (Test-Path -LiteralPath '/etc/nv_tegra_release') -or (Test-Path -LiteralPath '/usr/lib/aarch64-linux-gnu/tegra')) {
+        return 'nvidia'
+    }
+
+    $LspciOutput = ''
+    if (Get-Command lspci -ErrorAction SilentlyContinue) {
+        $LspciOutput = (& lspci 2>$null | Select-String -Pattern 'VGA|3D|Display' | Out-String).ToLowerInvariant()
+    }
+    if ($LspciOutput -match 'nvidia') {
+        return 'nvidia'
+    }
+    if ($LspciOutput -match 'intel') {
+        return 'intel'
+    }
+    if ($LspciOutput -match 'amd|advanced micro devices|radeon') {
+        if ((Get-Command lspci -ErrorAction SilentlyContinue) -and ((& lspci -nn 2>$null | Out-String) -match '1002:15e7')) {
+            return 'amd_webgpu'
+        }
+        if (Get-Command rocminfo -ErrorAction SilentlyContinue) {
+            $RocmInfo = (& rocminfo 2>$null | Out-String)
+            $ArchMatch = [regex]::Match($RocmInfo, 'gfx[0-9a-f]+')
+            if ($ArchMatch.Success -and $ArchMatch.Value -eq 'gfx90c') {
+                return 'amd_unsupported'
+            }
+        }
+        return 'amd'
+    }
+    return 'none'
+}
+
+function Test-RocmAvailable {
+    if (Get-Command rocminfo -ErrorAction SilentlyContinue) { return $true }
+    if (Test-Path -LiteralPath '/opt/rocm') { return $true }
+    foreach ($Venv in @('venv_migraphx', 'venv_rocm', 'venv_amd')) {
+        if (Test-Path -LiteralPath (Join-Path $ScriptDir "$Venv/bin/python")) { return $true }
+    }
+    if (Get-Command ldconfig -ErrorAction SilentlyContinue) {
+        if ((& ldconfig -p 2>$null | Out-String) -match 'libamdhip64') { return $true }
+    }
+    return $false
+}
+
+function Get-AutoCandidates {
+    param ([string]$Vendor, [bool]$IsWindowsOS, [bool]$RocmAvailable)
+    if ($IsWindowsOS) {
+        switch ($Vendor) {
+            'nvidia' { return @('tensorrt', 'cuda', 'webgpu', 'ncnn', 'cpu') }
+            'amd' { return @('directml', 'webgpu', 'ncnn', 'cpu') }
+            'intel' { return @('intel', 'webgpu', 'ncnn', 'cpu') }
+            default { return @('directml', 'webgpu', 'ncnn', 'cpu') }
+        }
+    }
+    switch ($Vendor) {
+        'nvidia' { return @('tensorrt', 'cuda', 'webgpu', 'ncnn', 'cpu') }
+        'intel' { return @('intel', 'webgpu', 'ncnn', 'cpu') }
+        'amd' {
+            if ($RocmAvailable) { return @('migraphx', 'rocm', 'webgpu', 'ncnn', 'cpu') }
+            return @('webgpu', 'ncnn', 'cpu')
+        }
+        default { return @('webgpu', 'ncnn', 'cpu') }
+    }
+}
+
 function Resolve-AutoProvider {
+    if (-not $IsWindowsOS) {
+        $Vendor = Get-LinuxGpuVendor
+        $RocmAvailable = $false
+        if ($Vendor -eq 'amd') { $RocmAvailable = Test-RocmAvailable }
+        Write-Host "[INFO] GPUベンダーを検出しました: $Vendor" -ForegroundColor Cyan
+        return @{
+            Candidates = @(Get-AutoCandidates -Vendor $Vendor -IsWindowsOS $false -RocmAvailable $RocmAvailable)
+            Vendor = $Vendor
+        }
+    }
+
     $Names = @()
     try {
         $Names = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { $_.Name })
@@ -659,26 +928,226 @@ function Resolve-AutoProvider {
             -ErrorAction SilentlyContinue | ForEach-Object { $_.DriverDesc } | Where-Object { $_ })
         if (-not $Names) {
             Write-Warning "GPU製造元を取得できないため、互換性を優先してDirectMLを使用します。"
-            return @{ Candidates = @('directml', 'ncnn', 'webgpu', 'cpu'); Vendor = $null }
+            return @{ Candidates = @(Get-AutoCandidates -Vendor 'unknown' -IsWindowsOS $true -RocmAvailable $false); Vendor = $null }
         }
     }
 
     $JoinedNames = $Names -join ' / '
     if ($Names | Where-Object { $_ -match 'NVIDIA' }) {
         Write-Host "[INFO] NVIDIA GPUを検出しました。TensorRTを最優先で確認します: $JoinedNames" -ForegroundColor Cyan
-        return @{ Candidates = @('tensorrt', 'cuda', 'ncnn', 'webgpu', 'cpu'); Vendor = 'nvidia' }
+        return @{ Candidates = @(Get-AutoCandidates -Vendor 'nvidia' -IsWindowsOS $true -RocmAvailable $false); Vendor = 'nvidia' }
     }
     if ($Names | Where-Object { $_ -match 'AMD|Radeon|Advanced Micro Devices' }) {
         Write-Host "[INFO] AMD GPUを検出しました。DirectMLを自動選択します: $JoinedNames" -ForegroundColor Cyan
-        return @{ Candidates = @('directml', 'ncnn', 'webgpu', 'cpu'); Vendor = 'amd' }
+        return @{ Candidates = @(Get-AutoCandidates -Vendor 'amd' -IsWindowsOS $true -RocmAvailable $false); Vendor = 'amd' }
     }
     if ($Names | Where-Object { $_ -match 'Intel' }) {
         Write-Host "[INFO] Intel GPUを検出しました。OpenVINOを自動選択します: $JoinedNames" -ForegroundColor Cyan
-        return @{ Candidates = @('intel', 'ncnn', 'webgpu', 'cpu'); Vendor = 'intel' }
+        return @{ Candidates = @(Get-AutoCandidates -Vendor 'intel' -IsWindowsOS $true -RocmAvailable $false); Vendor = 'intel' }
     }
 
     Write-Warning "対応GPUを識別できないため、互換性を優先してDirectMLを使用します: $JoinedNames"
-    return @{ Candidates = @('directml', 'ncnn', 'webgpu', 'cpu'); Vendor = $null }
+    return @{ Candidates = @(Get-AutoCandidates -Vendor 'unknown' -IsWindowsOS $true -RocmAvailable $false); Vendor = $null }
+}
+
+function Add-LibrarySearchPath {
+    param ([string]$PathToAdd)
+    if (-not $PathToAdd) { return }
+    if ($env:LD_LIBRARY_PATH) {
+        $env:LD_LIBRARY_PATH = "${PathToAdd}:$env:LD_LIBRARY_PATH"
+    }
+    else {
+        $env:LD_LIBRARY_PATH = $PathToAdd
+    }
+}
+
+function Prepare-BackendEnvironment {
+    param ([string]$BackendMode, [string]$VenvDir, [string]$TensorRtLibDirArg, [string]$DetectedVendor)
+    if ($IsWindowsOS) { return }
+    $VenvPy = Join-Path $VenvDir 'bin/python'
+
+    if ($TensorRtLibDirArg) {
+        $env:TENSORRT_LIB_DIR = $TensorRtLibDirArg
+    }
+    if ($BackendMode -eq 'intel') {
+        $OpenVinoLibs = & $VenvPy -c 'import importlib.util, pathlib; print(pathlib.Path(importlib.util.find_spec("openvino").origin).parent / "libs")'
+        if ($LASTEXITCODE -ne 0) { throw 'OpenVINOライブラリの場所を取得できません。' }
+        Add-LibrarySearchPath "$OpenVinoLibs".Trim()
+    }
+    if ($BackendMode -eq 'nvidia') {
+        if ($env:TENSORRT_LIB_DIR) {
+            Add-LibrarySearchPath $env:TENSORRT_LIB_DIR
+        }
+        $NvidiaSiteScript = @'
+import site, os
+paths = ["/usr/local/cuda/lib64", "/usr/local/nvidia/lib64", "/usr/lib/aarch64-linux-gnu/tegra"]
+[paths.append(root) for p in site.getsitepackages() if os.path.exists(p) for root, dirs, files in os.walk(p) if ("nvidia" in root or "tensorrt" in root) and any(f.endswith(".so") or ".so." in f for f in files)]
+print(":".join(list(dict.fromkeys([p for p in paths if os.path.exists(p)]))))
+'@
+        $ExtraLdPaths = & $VenvPy -c $NvidiaSiteScript 2>$null
+        if ($ExtraLdPaths) { Add-LibrarySearchPath "$ExtraLdPaths".Trim() }
+    }
+    elseif ($BackendMode -eq 'amd') {
+        $RocmSiteScript = @'
+import os, glob, site, sys
+vdir = sys.argv[1]
+cdir = os.path.join(vdir, "lib", "rocm_compat") if vdir else ""
+if cdir:
+    os.makedirs(cdir, exist_ok=True)
+    sdirs = ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/usr/local/lib", "/opt/rocm/lib", "/opt/rocm/lib64"]
+    fallback_src = None
+    for sdir in sdirs:
+        m = glob.glob(os.path.join(sdir, "libamdhip64.so*")) or glob.glob(os.path.join(sdir, "libhsa-runtime64.so*"))
+        if m:
+            m.sort(key=len)
+            fallback_src = m[0]
+            break
+    known_targets = [
+        "librocm_smi64.so", "libroctracer64.so", "libroctx64.so", "libamdhip64.so",
+        "librocblas.so", "libhsa-runtime64.so", "libMIOpen.so", "libmigraphx_c.so",
+        "librocsolver.so", "librocsparse.so", "librocrand.so", "librccl.so", "libamd_comgr.so"
+    ]
+    prefixes = ("libroc", "libamd", "libhsa", "libMIOpen", "libmigraphx", "librccl", "libhip")
+    bases = set(known_targets)
+    for sdir in sdirs:
+        if os.path.exists(sdir):
+            try:
+                for fname in os.listdir(sdir):
+                    if fname.startswith(prefixes) and (".so" in fname):
+                        base = fname.split(".so")[0] + ".so"
+                        bases.add(base)
+            except Exception:
+                pass
+    for lbase in bases:
+        fsrc = None
+        for sdir in sdirs:
+            matches = glob.glob(os.path.join(sdir, lbase + "*"))
+            if matches:
+                matches.sort(key=len)
+                fsrc = matches[0]
+                break
+        if not fsrc:
+            fsrc = fallback_src
+        if fsrc:
+            lpath = os.path.join(cdir, lbase)
+            if not os.path.exists(lpath):
+                try:
+                    os.symlink(fsrc, lpath)
+                except Exception:
+                    pass
+            for ver in range(1, 8):
+                vname = f"{lbase}.{ver}"
+                lpath = os.path.join(cdir, vname)
+                if not os.path.exists(lpath):
+                    try:
+                        os.symlink(fsrc, lpath)
+                    except Exception:
+                        pass
+paths = [cdir] if cdir else []
+paths.extend(["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/usr/local/lib", "/opt/rocm/lib", "/opt/rocm/migraphx/lib", "/opt/rocm/lib64", "/opt/rocm/hsa/lib"])
+for p in site.getsitepackages():
+    if os.path.exists(p):
+        for root, dirs, files in os.walk(p):
+            if any(f.startswith(("libmigraphx", "libamd", "libhsa", "libroc", "libonnxruntime")) for f in files):
+                paths.append(root)
+print(":".join(list(dict.fromkeys([p for p in paths if p and os.path.exists(p)]))))
+'@
+        $ExtraLdPaths = & $VenvPy -c $RocmSiteScript $VenvDir 2>$null
+        if ($ExtraLdPaths) { Add-LibrarySearchPath "$ExtraLdPaths".Trim() }
+        if (-not $env:HSA_OVERRIDE_GFX_VERSION) {
+            if (Get-Command rocminfo -ErrorAction SilentlyContinue) {
+                $RocmInfo = (& rocminfo 2>$null | Out-String)
+                $ArchMatch = [regex]::Match($RocmInfo, 'gfx90[0-9a-f]+')
+                if ($ArchMatch.Success -and $ArchMatch.Value -eq 'gfx906') {
+                    $env:HSA_OVERRIDE_GFX_VERSION = '9.0.6'
+                }
+                else {
+                    $env:HSA_OVERRIDE_GFX_VERSION = '9.0.0'
+                }
+            }
+            else {
+                $env:HSA_OVERRIDE_GFX_VERSION = '9.0.0'
+            }
+            Write-Host "[INFO] AMD GPU用環境変数を自動設定しました: HSA_OVERRIDE_GFX_VERSION=$env:HSA_OVERRIDE_GFX_VERSION"
+        }
+        $env:HSA_ENABLE_SDMA = '0'
+        Write-Host "[INFO] AMD iGPU/APU コアダンプ回避設定を適用しました: HSA_ENABLE_SDMA=0"
+    }
+
+    if (($BackendMode -in @('amd', 'webgpu', 'ncnn')) -and
+        ($DetectedVendor -like 'amd*' -or $BackendMode -eq 'amd')) {
+        $RadvFlags = @()
+        if ($env:RADV_DEBUG) {
+            $RadvFlags = @($env:RADV_DEBUG.Split(',') | Where-Object { $_ })
+        }
+        if ($RadvFlags -notcontains 'syncshaders') {
+            $RadvFlags += 'syncshaders'
+            $env:RADV_DEBUG = ($RadvFlags -join ',')
+            Write-Host '[INFO] AMD Vulkan: RADV_DEBUG=syncshaders を設定しました。'
+        }
+    }
+}
+
+function Invoke-AutoProvider {
+    param ([hashtable]$Selection, [string[]]$ApplicationArgs)
+    $DetectedVendor = $Selection.Vendor
+    foreach ($Candidate in $Selection.Candidates) {
+        Write-Host "[INFO] 自動Provider候補を検証します: $Candidate" -ForegroundColor Cyan
+        $Mode = Get-BackendMode $Candidate
+        $VenvName = Get-VenvName -SelectedProvider $Candidate -BackendMode $Mode -IsClient $false -Windows $IsWindowsOS
+        $VenvDir = Join-Path $ScriptDir $VenvName
+        try {
+            $CandidatePython = Prepare-Environment -UseGpu ($Candidate -ne 'cpu') -IsClient $false `
+                -SelectedProvider $Candidate -BackendMode $Mode
+        }
+        catch {
+            Write-Warning "${Candidate}の環境を準備できませんでした: $($_.Exception.Message)"
+            continue
+        }
+
+        $ReadyFile = Join-Path ([IO.Path]::GetTempPath()) ('dbv4-provider-' + [guid]::NewGuid().ToString('N'))
+        $ProbeArgs = @($PythonScript) + @($ApplicationArgs) +
+            @('--provider', $Candidate, '--auto-provider-ready-file', $ReadyFile)
+        if ($Candidate -ne 'cpu') {
+            if ($ProbeArgs -notcontains '--gpu') { $ProbeArgs += '--gpu' }
+        }
+        else {
+            $ProbeArgs += @('--io-workers', '0')
+        }
+        if ($Candidate -eq 'webgpu' -and $DetectedVendor -and $DetectedVendor -ne 'none') {
+            $TargetVendor = $null
+            if ($DetectedVendor -like 'amd*' -or $DetectedVendor -eq 'ps4') { $TargetVendor = 'amd' }
+            elseif ($DetectedVendor -eq 'intel') { $TargetVendor = 'intel' }
+            elseif ($DetectedVendor -eq 'nvidia' -or $DetectedVendor -eq 'switch') { $TargetVendor = 'nvidia' }
+            if ($TargetVendor) { $ProbeArgs += @('--target-vendor', $TargetVendor) }
+        }
+        try {
+            Prepare-BackendEnvironment -BackendMode $Mode -VenvDir $VenvDir `
+                -TensorRtLibDirArg $TensorRtLibDir -DetectedVendor $DetectedVendor
+        }
+        catch {
+            Write-Warning "${Candidate}の環境変数を準備できませんでした: $($_.Exception.Message)"
+            continue
+        }
+
+        & $CandidatePython @ProbeArgs
+        $Result = $LASTEXITCODE
+        $Ready = Test-Path -LiteralPath $ReadyFile
+        Remove-Item -LiteralPath $ReadyFile -Force -ErrorAction SilentlyContinue
+        if ($Ready) {
+            return $Result
+        }
+        if ($Result -ge 128) {
+            return $Result
+        }
+        if ($Candidate -eq 'tensorrt' -and $IsWindowsOS -and
+            (Test-ProviderAvailability -PythonExecutable $CandidatePython -SelectedProvider 'cuda' -Vendor $null)) {
+            Show-TensorRtInstallInstructions
+        }
+        Write-Warning "${Candidate}の起動検証に失敗しました。"
+    }
+    Write-Warning '利用可能なProviderがありません。'
+    return 1
 }
 
 function Test-ProviderAvailability {
@@ -730,7 +1199,7 @@ function Show-TensorRtInstallInstructions {
 if ($Login -or ($RemainingArgs -contains '--login')) {
     $VenvPython = $null
     $RepairPython = $null
-    $Candidates = @(Get-ChildItem -Path $ScriptDir -Directory | Where-Object {
+    $Candidates = @(Get-ChildItem -Path $ScriptDir -Directory -Force | Where-Object {
         $_.Name -like 'venv_*' -or $_.Name -eq '.venv'
     } | Sort-Object Name)
     foreach ($Directory in $Candidates) {
@@ -794,85 +1263,85 @@ if ($PSBoundParameters.Count -eq 0 -and (-not $RemainingArgs)) {
     exit
 }
 
-# Explicit selection must agree with the environment that is installed.
+# Provider選択: フラグ無しはGPU自動選択、CPUは -Provider cpu 明示時のみ
 if ($WebGpu) {
     if ($Provider -and $Provider -ne 'webgpu') { throw '-WebGpu conflicts with -Provider' }
     $Provider = 'webgpu'
 }
-if ($Provider) { $Gpu = $Provider -ne 'cpu' }
-$AutoProviderSelection = $Gpu -and -not $Provider
-if ($AutoProviderSelection) {
-    $AutoSelection = Resolve-AutoProvider
+$ForcedBackends = @()
+if ($ForceIntel) { $ForcedBackends += 'intel' }
+if ($ForceNvidia) { $ForcedBackends += 'nvidia' }
+if ($ForceAmd) { $ForcedBackends += 'amd' }
+if ($ForcedBackends.Count -gt 1) { throw '-I / -N / -A は同時に指定できません。' }
+if ($Provider -and $ForcedBackends.Count -gt 0) { throw '-Provider と -I / -N / -A は同時に指定できません。' }
+
+$AutoSelection = $null
+$BackendMode = $null
+$Gpu = $false
+if ($Provider) {
+    $BackendMode = Get-BackendMode $Provider
+    if ($BackendMode -eq 'directml' -and -not $IsWindowsOS) {
+        throw 'DirectMLはLinuxでは使用できません。'
+    }
+    if ($BackendMode -eq 'amd' -and $IsWindowsOS) {
+        throw 'ROCm/MIGraphXは-WslまたはLinux版で使用してください。'
+    }
+    $Gpu = $BackendMode -notin @('cpu', 'client')
 }
-if (-not $IsWindowsOS -and $Provider) { throw 'Linuxではrun_tagger.shを使用してください。' }
-if ($Provider -eq 'directml' -and $TargetVendor -and -not $Client) {
-    $ProbePython = Prepare-Environment -UseGpu $true -IsClient $false -SelectedProvider 'webgpu'
-}
-if ($AutoProviderSelection) {
-    $VenvPython = $null
-    foreach ($Candidate in $AutoSelection.Candidates) {
-        Write-Host "[INFO] 実行プロバイダーを確認します: $Candidate" -ForegroundColor Cyan
-        try {
-            $CandidatePython = Prepare-Environment -UseGpu ($Candidate -ne 'cpu') -IsClient $false -SelectedProvider $Candidate
-            $CandidateVendor = if ($Candidate -eq 'webgpu') { $AutoSelection.Vendor } else { $null }
-            $Available = Test-ProviderAvailability -PythonExecutable $CandidatePython -SelectedProvider $Candidate -Vendor $CandidateVendor
-            if (-not $Client) {
-                $ProbeArgs = @($PythonScript, '--probe-provider', '--provider', $Candidate,
-                    '--gpu-index', "$GpuIndex", '--directml-device-index', "$DirectMlDeviceIndex",
-                    '--ncnn-precision', $NcnnPrecision)
-                if ($PSBoundParameters.ContainsKey('NcnnPartSizeMiB')) { $ProbeArgs += @('--ncnn-part-size-mib', "$NcnnPartSizeMiB") }
-                if ($PSBoundParameters.ContainsKey('WebGpuDeviceIndex')) { $ProbeArgs += @('--webgpu-device-index', "$WebGpuDeviceIndex") }
-                if ($LowMemory) { $ProbeArgs += '--low-memory' }
-                if ($ModelProfile) { $ProbeArgs += @('--model-profile', $ModelProfile) }
-                if ($ModelRepo) { $ProbeArgs += @('--model-repo', $ModelRepo) }
-                if ($ModelFile) { $ProbeArgs += @('--model-file', $ModelFile) }
-                if ($TagsFile) { $ProbeArgs += @('--tags-file', $TagsFile) }
-                if ($OpenVinoDevice) { $ProbeArgs += @('--openvino-device', $OpenVinoDevice) }
-                if ($TensorRtLibDir) { $ProbeArgs += @('--tensorrt-lib-dir', $TensorRtLibDir) }
-                if ($Candidate -eq 'webgpu' -and $CandidateVendor) { $ProbeArgs += @('--target-vendor', $CandidateVendor) }
-                if ($Available) {
-                    & $CandidatePython @ProbeArgs
-                    $Available = $LASTEXITCODE -eq 0
-                }
-            }
-            if ($Available) {
-                $Provider = $Candidate
-                $Gpu = $Candidate -ne 'cpu'
-                $VenvPython = $CandidatePython
-                if ($Candidate -eq 'webgpu' -and $CandidateVendor) { $TargetVendor = $CandidateVendor }
-                Write-Host "[INFO] 自動選択しました: $Candidate" -ForegroundColor Green
-                break
-            }
-            if ($Candidate -eq 'tensorrt' -and
-                (Test-ProviderAvailability -PythonExecutable $CandidatePython -SelectedProvider 'cuda' -Vendor $null)) {
-                Show-TensorRtInstallInstructions
-                $CudaAvailable = $true
-                if (-not $Client) {
-                    $ProbeArgs[3] = 'cuda'
-                    & $CandidatePython @ProbeArgs
-                    $CudaAvailable = $LASTEXITCODE -eq 0
-                }
-                if ($CudaAvailable) {
-                    $Provider = 'cuda'
-                    $Gpu = $true
-                    $VenvPython = $CandidatePython
-                    Write-Host "[INFO] 自動選択しました: cuda (venv_tensorrtを再利用)" -ForegroundColor Green
-                    break
-                }
-            }
-            Write-Warning "${Candidate}を利用できないため、次の候補を確認します。"
+elseif ($ForcedBackends.Count -eq 1) {
+    switch ($ForcedBackends[0]) {
+        'intel' {
+            $BackendMode = 'intel'
+            $Provider = 'intel'
         }
-        catch {
-            Write-Warning "${Candidate}の環境を準備できませんでした: $($_.Exception.Message)"
+        'nvidia' {
+            $BackendMode = 'nvidia'
+            if ($IsWindowsOS) { $Provider = 'cuda' }
+        }
+        'amd' {
+            if ($IsWindowsOS) { throw 'ROCm/MIGraphXは-WslまたはLinux版で使用してください。' }
+            $BackendMode = 'amd'
         }
     }
-    if (-not $VenvPython) { throw '利用可能な実行プロバイダーがありません。' }
+    $Gpu = $true
 }
-else {
-    $VenvPython = Prepare-Environment -UseGpu $Gpu -IsClient $Client -SelectedProvider $Provider
+if ($Client) {
+    $BackendMode = 'client'
+    $Gpu = $false
+}
+elseif (-not $BackendMode) {
+    $AutoSelection = Resolve-AutoProvider
 }
 
-$PyArgs = @($PythonScript) + @(Get-TaggerArguments)
+if ($AutoSelection) {
+    $ApplicationArgs = @(Get-TaggerArguments)
+    $Result = Invoke-AutoProvider -Selection $AutoSelection -ApplicationArgs $ApplicationArgs
+    exit $Result
+}
+
+$ApplicationArgs = @(Get-TaggerArguments)
+if ($BackendMode -eq 'cpu' -or $BackendMode -eq 'client') {
+    # CPU/Clientではスレッドプールのデッドロックを防ぐため並列前処理を無効化する
+    $ApplicationArgs += @('--io-workers', '0')
+}
+$VenvName = Get-VenvName -SelectedProvider $Provider -BackendMode $BackendMode -IsClient $Client -Windows $IsWindowsOS
+$VenvDir = Join-Path $ScriptDir $VenvName
+$VenvPython = Prepare-Environment -UseGpu $Gpu -IsClient $Client -SelectedProvider $Provider -BackendMode $BackendMode
+$DetectedVendor = if ($IsWindowsOS) { $null } else { Get-LinuxGpuVendor }
+Prepare-BackendEnvironment -BackendMode $BackendMode -VenvDir $VenvDir `
+    -TensorRtLibDirArg $TensorRtLibDir -DetectedVendor $DetectedVendor
+
+if ($IsWindowsOS -and $BackendMode -eq 'directml' -and $TargetVendor -and -not $Client) {
+    $null = Prepare-Environment -UseGpu $true -IsClient $false -SelectedProvider 'webgpu'
+}
+if (-not $IsWindowsOS -and $BackendMode -eq 'amd' -and -not $Client) {
+    & $VenvPython -c 'import onnxruntime as ort, sys; p=ort.get_available_providers(); print("[INFO] AMD providers:", p); sys.exit(0 if any(x in p for x in ("MIGraphXExecutionProvider", "ROCMExecutionProvider")) else 1)'
+    if ($LASTEXITCODE -ne 0) {
+        throw 'AMD ONNX Runtimeをロードできません。GPU/ROCmに適合するwheelを確認してください。'
+    }
+}
+
+$PyArgs = @($PythonScript) + $ApplicationArgs
 
 # 実行
 Write-Host "[INFO] Pythonスクリプトを実行..." -ForegroundColor Green

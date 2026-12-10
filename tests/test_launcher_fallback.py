@@ -1,4 +1,4 @@
-"""Exercise the Bash provider selection with failing runtime executables."""
+"""Drive the PowerShell auto-provider selection with failing runtime executables."""
 
 import os
 from pathlib import Path
@@ -8,14 +8,22 @@ import subprocess
 import tempfile
 import unittest
 
+ROOT = Path(__file__).resolve().parents[1]
+POWERSHELL = shutil.which('powershell') or shutil.which('pwsh')
 
-@unittest.skipUnless(os.name != 'nt' and shutil.which('bash'), 'POSIX Bash is required')
+
+def extract_functions(source, names):
+    return '\n'.join(re.search(
+        rf'(?ms)^function\s+{name}\s*\{{.*?^\}}', source
+    ).group() for name in names)
+
+
+@unittest.skipUnless(POWERSHELL, 'PowerShell required')
 class LauncherFallbackTests(unittest.TestCase):
     def select(self, vendor, succeeds, run_exit=0):
-        source = (Path(__file__).resolve().parents[1] / 'run_tagger.sh').read_text()
-        functions = '\n'.join(re.search(
-            rf'(?ms)^{name}\(\) \{{.*?^\}}', source
-        ).group() for name in ('auto_backend_mode', 'auto_venv_name', 'select_auto_provider'))
+        source = (ROOT / 'run_tagger.ps1').read_text(encoding='utf-8-sig')
+        functions = extract_functions(source, (
+            'Get-BackendMode', 'Get-VenvName', 'Get-AutoCandidates', 'Invoke-AutoProvider'))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             executable = '''#!/usr/bin/env bash
@@ -40,19 +48,33 @@ exit 1
                 python.parent.mkdir(parents=True)
                 python.write_text(executable)
                 python.chmod(0o755)
-            script = functions + '''
-setup_env() { return 0; }
-prepare_backend_environment() { return 0; }
-SCRIPT_DIR="$WORK"
-PYTHON_SCRIPT=embed_tags_universal.py
-PY_ARGS=(--model-profile ultra)
-IS_CLIENT=0
-select_auto_provider "$VENDOR"
-exit $?
+            script = f'''$ScriptDir = $env:WORK
+$PythonScript = 'embed_tags_universal.py'
+$TensorRtLibDir = $null
+$IsWindowsOS = $false
+$ApplicationArgs = @('--model-profile', 'ultra')
+{functions}
+function Prepare-Environment {{
+    param ([bool]$UseGpu, [bool]$IsClient, [string]$SelectedProvider, [string]$BackendMode)
+    $name = Get-VenvName -SelectedProvider $SelectedProvider -BackendMode $BackendMode -IsClient $IsClient -Windows $false
+    return (Join-Path $ScriptDir "$name/bin/python")
+}}
+function Prepare-BackendEnvironment {{
+    param ([string]$BackendMode, [string]$VenvDir, [string]$TensorRtLibDirArg, [string]$DetectedVendor)
+}}
+$selection = @{{
+    Vendor = $env:VENDOR
+    Candidates = @(Get-AutoCandidates -Vendor $env:VENDOR -IsWindowsOS $false -RocmAvailable $true)
+}}
+exit (Invoke-AutoProvider -Selection $selection -ApplicationArgs $ApplicationArgs)
 '''
-            result = subprocess.run(['bash', '-c', script], text=True, capture_output=True,
+            probe = root / 'probe.ps1'
+            probe.write_text(script, encoding='utf-8-sig')
+            result = subprocess.run([POWERSHELL, '-NoProfile', '-File', str(probe)],
+                                    text=True, capture_output=True,
                                     env={**os.environ, 'WORK': directory, 'VENDOR': vendor,
-                                         'TRACE': str(root / 'trace'), 'SUCCEEDS': succeeds, 'RUN_EXIT': str(run_exit)})
+                                         'TRACE': str(root / 'trace'), 'SUCCEEDS': succeeds,
+                                         'RUN_EXIT': str(run_exit)})
             self.assertEqual(result.returncode, run_exit, result.stdout + result.stderr)
             return (root / 'trace').read_text().splitlines()
 
@@ -78,6 +100,26 @@ exit $?
 
     def test_runtime_error_after_successful_probe_does_not_select_another_provider(self):
         self.assertEqual(self.select('amd_unsupported', 'webgpu', run_exit=23), ['webgpu'])
+
+    def test_windows_candidate_order(self):
+        source = (ROOT / 'run_tagger.ps1').read_text(encoding='utf-8-sig')
+        functions = extract_functions(source, ('Get-AutoCandidates',))
+        script = functions + '''
+foreach ($vendor in @('nvidia', 'amd', 'intel', 'unknown')) {
+    Write-Output ("{0}={1}" -f $vendor,
+        ((Get-AutoCandidates -Vendor $vendor -IsWindowsOS $true -RocmAvailable $false) -join ','))
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            probe = Path(directory) / 'candidates.ps1'
+            probe.write_text(script, encoding='utf-8-sig')
+            result = subprocess.run([POWERSHELL, '-NoProfile', '-File', str(probe)],
+                                    text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('nvidia=tensorrt,cuda,webgpu,ncnn,cpu', result.stdout)
+        self.assertIn('amd=directml,webgpu,ncnn,cpu', result.stdout)
+        self.assertIn('intel=intel,webgpu,ncnn,cpu', result.stdout)
+        self.assertIn('unknown=directml,webgpu,ncnn,cpu', result.stdout)
 
 
 if __name__ == '__main__':

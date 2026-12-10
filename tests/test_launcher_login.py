@@ -7,13 +7,21 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+POWERSHELL = shutil.which('powershell') or shutil.which('pwsh')
 
-@unittest.skipUnless(os.name != 'nt' and shutil.which('bash'), 'POSIX Bash required')
+
+def login_block():
+    source = (ROOT / 'run_tagger.ps1').read_text(encoding='utf-8-sig')
+    start = source.index('if ($Login -or')
+    end = source.index('\n}\n', start) + 3
+    return source[start:end]
+
+
+@unittest.skipUnless(POWERSHELL, 'PowerShell required')
 class LoginDiscoveryTests(unittest.TestCase):
     def run_login(self, environments, login_status=0):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            shutil.copyfile(ROOT / 'run_tagger.sh', root / 'run_tagger.sh')
             trace = root / 'trace'
             for name, state in environments:
                 python = root / name / 'bin/python'
@@ -23,13 +31,22 @@ class LoginDiscoveryTests(unittest.TestCase):
                     + ('exit 9\n' if state == 'broken' else
                     'if [[ "$1" == -c ]]; then exit 0; fi\n'
                     + ('if [[ "$*" == *"pip install"* ]]; then touch "$TRACE.ready"; fi\n'
-                    'if [[ "$*" == *"--help"* && ! -f "$TRACE.ready" ]]; then exit 3; fi\n' if state == 'missing' else '')
+                    'if [[ "$*" == *"--help"* && ! -f "$TRACE.ready" ]]; then exit 3; fi\n'
+                    if state == 'missing' else '')
                     + 'if [[ "$*" == *"auth login"* ]]; then exit "$LOGIN_STATUS"; fi\nexit 0\n'))
                 python.chmod(0o755)
-            result = subprocess.run(['bash', str(root / 'run_tagger.sh'), '--login'],
-                text=True, capture_output=True, env={**os.environ, 'TRACE': str(trace),
-                'LOGIN_STATUS': str(login_status)})
-            return result, trace.read_text()
+            script = f'''$Login = $true
+$ScriptDir = $env:WORK
+$IsWindowsOS = $false
+{login_block()}
+'''
+            probe = root / 'probe.ps1'
+            probe.write_text(script, encoding='utf-8-sig')
+            result = subprocess.run([POWERSHELL, '-NoProfile', '-File', str(probe)],
+                text=True, capture_output=True, env={**os.environ, 'WORK': work,
+                'TRACE': str(trace), 'LOGIN_STATUS': str(login_status)})
+            trace_text = trace.read_text() if trace.exists() else ''
+            return result, trace_text
 
     def test_skips_broken_and_missing_cli_before_healthy_rocm(self):
         result, trace = self.run_login([('venv_amd', 'broken'),
@@ -57,38 +74,13 @@ class LoginDiscoveryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 7)
         self.assertNotIn('ログインが完了しました', result.stdout)
 
-@unittest.skipUnless(shutil.which('powershell') or shutil.which('pwsh'), 'PowerShell required')
-class PowerShellLoginDiscoveryTests(unittest.TestCase):
     def test_skips_broken_environment_and_preserves_login_exit(self):
-        source = (ROOT / 'run_tagger.ps1').read_text()
-        start = source.index("if ($Login -or")
-        end = source.index('\n}\n', start) + 2
-        block = source[start:end]
         for status in [0, 7]:
-            script = r'''$Login=$true
-$ScriptDir='unused'
-$IsWindowsOS=$true
-function Get-ChildItem {
-    [PSCustomObject]@{Name='venv_broken';FullName='venv_broken'}
-    [PSCustomObject]@{Name='venv_rocm';FullName='venv_rocm'}
-}
-function Join-Path { param($Path,$ChildPath) if ($Path -eq 'venv_broken') {'BrokenPython'} else {'ReadyPython'} }
-function Test-Path { return $true }
-function BrokenPython { $global:LASTEXITCODE=9 }
-function ReadyPython {
-    Write-Output ('TRACE: '+($args -join ' '))
-    if ($args -contains 'login') { $global:LASTEXITCODE=LOGIN_STATUS }
-    else { $global:LASTEXITCODE=0 }
-}
-'''.replace('LOGIN_STATUS', str(status)) + block
-            with tempfile.TemporaryDirectory() as work:
-                path = Path(work) / 'probe.ps1'
-                path.write_text(script, encoding='utf-8-sig')
-                result = subprocess.run([shutil.which('powershell') or shutil.which('pwsh'),
-                    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(path)],
-                    capture_output=True)
+            result, trace = self.run_login([('venv_broken', 'broken'),
+                ('venv_rocm', 'ready')], status)
             self.assertEqual(result.returncode, status, result.stdout + result.stderr)
-            self.assertIn(b'TRACE: -m huggingface_hub.cli.hf auth login', result.stdout)
+            self.assertIn('venv_rocm -m huggingface_hub.cli.hf auth login', trace)
+
 
 if __name__ == '__main__':
     unittest.main()
