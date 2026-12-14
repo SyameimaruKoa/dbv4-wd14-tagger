@@ -2716,7 +2716,12 @@ def main() -> None:
         args.model_profile = APP_CONFIG.get("model_profile", "ultra")
     if args.model_profile not in profiles:
         raise SystemExit(f"[ERROR] 不明なDBV4モデルプロファイルです: {args.model_profile}")
-    if args.low_memory:
+    if args.mode == "client":
+        # Clientはモデルを持たないため、低メモリ自動判定も明示指定の強制も適用しない。
+        if args.low_memory:
+            print("[WARN] Clientモードでは低メモリモードは無効です (Clientはモデルを持たないため)。")
+            args.low_memory = False
+    elif args.low_memory:
         print("[INFO] 低メモリモードを明示指定しました。")
     else:
         automatic, reasons, ram, vram = memory_policy.detect_low_memory(args)
