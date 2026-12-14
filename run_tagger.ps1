@@ -1094,6 +1094,7 @@ function Invoke-AutoProvider {
             continue
         }
 
+        Write-Host "[INFO] Pythonスクリプトを実行..." -ForegroundColor Green
         & $CandidatePython @ProbeArgs
         $Result = $LASTEXITCODE
         $Ready = Test-Path -LiteralPath $ReadyFile
