@@ -66,10 +66,13 @@ class VulkanEnvironmentTests(unittest.TestCase):
 
 class StreamingDefaultsTests(unittest.TestCase):
     def test_ps4_reported_budgets_do_not_select_resetting_large_sections(self):
+        # Positive section targets stay capped at 128 MiB (Issue #27 reset),
+        # but residency (0) is allowed when the measured budgets fit it:
+        # the full FP32 set was measured resident on PS4 (2026-12-14).
         prefix = SimpleNamespace(with_suffix=lambda suffix: SimpleNamespace(
             stat=lambda: SimpleNamespace(st_size=2642 * 1048576)))
-        for ram, gpu, expected in ((3181, 3929, 128), (16000, 8000, 128),
-                                   (1200, 3929, 64), (3181, None, 128)):
+        for ram, gpu, expected in ((3181, 3929, 128), (16000, 8000, 0),
+                                   (1200, 3929, 128), (3181, None, 128)):
             with self.subTest(ram=ram, gpu=gpu), \
                     patch('ncnn_backend.memory_budgets_mib', return_value=(ram, gpu)), \
                     patch('ncnn_backend.platform.system', return_value='Linux'):
@@ -108,6 +111,43 @@ class StreamingDefaultsTests(unittest.TestCase):
         with patch('ncnn_backend.platform.system', return_value='Linux'), \
                 patch('ncnn_backend.Path.read_text', side_effect=OSError):
             self.assertEqual(memory_budgets_mib(SimpleNamespace()), (None, None))
+
+    def test_integrated_amd_budget_uses_total_vram_plus_gtt(self):
+        from ncnn_backend import _amd_integrated_gpu_free_mib
+        with tempfile.TemporaryDirectory() as tmp:
+            device = Path(tmp) / 'card0' / 'device'
+            device.mkdir(parents=True)
+            values = {'vendor': '0x1002\n', 'device': '0x9922\n',
+                      'mem_info_vram_total': str(4096 * 1048576),
+                      'mem_info_gtt_total': str(1946 * 1048576),
+                      'mem_info_vram_used': str(118 * 1048576),
+                      'mem_info_gtt_used': str(22 * 1048576)}
+            for name, text in values.items():
+                (device / name).write_text(text)
+            info = SimpleNamespace(vendor_id=lambda: 0x1002, device_id=lambda: 0x9922,
+                                   type=lambda: 1)
+            fake_ncnn = SimpleNamespace(get_gpu_info=lambda index: info)
+            with patch('ncnn_backend.platform.system', return_value='Linux'), \
+                    patch('ncnn_backend.Path.glob', return_value=[device]):
+                self.assertEqual(_amd_integrated_gpu_free_mib(fake_ncnn, 0),
+                                 4096 + 1946 - 118 - 22)
+
+    def test_discrete_amd_budget_keeps_heap_budget(self):
+        from ncnn_backend import _amd_integrated_gpu_free_mib, memory_budgets_mib
+        info = SimpleNamespace(vendor_id=lambda: 0x1002, device_id=lambda: 0x1234,
+                               type=lambda: 0)
+        fake_ncnn = SimpleNamespace(
+            get_gpu_info=lambda index: info,
+            get_gpu_device=lambda index: SimpleNamespace(get_heap_budget=lambda: 8000))
+        self.assertIsNone(_amd_integrated_gpu_free_mib(fake_ncnn, 0))
+        with patch('ncnn_backend.platform.system', return_value='Linux'), \
+                patch('ncnn_backend.Path.read_text', return_value='MemAvailable: 8192000 kB\n'), \
+                patch('ncnn_backend._amd_integrated_gpu_free_mib', return_value=None):
+            self.assertEqual(memory_budgets_mib(fake_ncnn, 0), (8000, 8000))
+        with patch('ncnn_backend.platform.system', return_value='Linux'), \
+                patch('ncnn_backend.Path.read_text', return_value='MemAvailable: 8192000 kB\n'), \
+                patch('ncnn_backend._amd_integrated_gpu_free_mib', return_value=9000):
+            self.assertEqual(memory_budgets_mib(fake_ncnn, 0), (8000, 9000))
 
     def test_runtime_selects_streaming_before_startup_probe(self):
         import embed_tags_universal as app
@@ -518,6 +558,17 @@ class StreamingPrefetchTests(unittest.TestCase):
                     runtime._prepare_streaming_state()
                 self.assertEqual(runtime._resident_budget_mib > 0, expected)
                 runtime.close()
+
+    def test_prepare_streaming_state_uses_supplied_budgets(self):
+        runtime = StreamingNcnnRuntimeModel.__new__(StreamingNcnnRuntimeModel)
+        runtime.gpu_index = 0
+        runtime.part_directory = '.'
+        runtime.parts = [{'bytes': 1321 * 1048576}, {'bytes': 1321 * 1048576}]
+        with patch('ncnn_backend.memory_budgets_mib') as probe:
+            runtime._prepare_streaming_state(budgets=(3930, 3930))
+        probe.assert_not_called()
+        self.assertEqual(runtime._resident_budget_mib, 2643)
+        runtime.close()
 
     def test_prefetch_loads_next_section_while_current_computes(self):
         nets = []

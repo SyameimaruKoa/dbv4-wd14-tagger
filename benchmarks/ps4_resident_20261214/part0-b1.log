@@ -1,0 +1,12 @@
+[0 AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)]  queueC=1[4]  queueT=0[1]  prefer-slm=0  rebar=1  r-score=11
+[0 AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)]  fp16-p/s/u/a=1/1/1/0  int8-p/s/u/a=1/1/1/1  bf16-p/s=1/0
+[0 AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)]  subgroup=64(64~64)  ops=1/1/1/1/1/1/1/1/1/1
+[0 AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)]  fp16-cm=0  int8-cm=0  bf16-cm=0  fp8-cm=0  fp6-cm=0  fp4-cm=0
+[WARN] ultraはRTX 2070 Max-Q・DirectML・batch-size=4でピーク6,583MiB、測定前を除く増分5,743MiBを確認済みです。8GB以上のGPUを推奨し、空き容量不足時はbatch-sizeを下げてください。
+[INFO] ncnn AMD RADV: shader同期を有効にします (syncshaders)。
+[INFO] ncnn Vulkan GPU 0 (AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)): ultra, fp32, ラベル数 12476
+[benchmark] Model initialization and startup probe: 52.00s
+[benchmark] Warm-up 1/1
+[benchmark] Iteration 1/2: 4250.10 ms/img
+[benchmark] Iteration 2/2: 4246.62 ms/img
+/tmp/opencode/ps4ultra/e2-part0-b1.json: 4248.36 ms/img

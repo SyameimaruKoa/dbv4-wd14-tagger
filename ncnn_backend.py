@@ -74,8 +74,61 @@ def vulkan_device(ncnn, gpu_index: int) -> str:
     return name
 
 
+def _amd_integrated_gpu_free_mib(ncnn, gpu_index: int) -> int | None:
+    """Free VRAM+GTT on an integrated AMD device, or None if not applicable.
+
+    RADV reports a visible-VRAM heap holding a redistributed fraction
+    (2/3) of VRAM+GTT on APUs, and ncnn's heap budget follows that heap
+    only. Integrated-GPU allocations can nevertheless be placed in
+    either domain, so the kernel-reported total is the usable budget.
+    """
+    if platform.system() != 'Linux':
+        return None
+    vendor_id = device_id = gpu_type = None
+    get_info = getattr(ncnn, 'get_gpu_info', None)
+    if callable(get_info):
+        try:
+            info = get_info(gpu_index)
+            vendor_id = info.vendor_id()
+            device_id = info.device_id()
+            gpu_type = info.type()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            vendor_id = device_id = gpu_type = None
+    if gpu_type == 0:
+        # Discrete GPU: keep the device-local heap budget; GTT is staging only.
+        return None
+    chosen = None
+    for device in sorted(Path('/sys/class/drm').glob('card[0-9]*/device')):
+        if not (device / 'mem_info_vram_total').is_file():
+            continue
+        if vendor_id is not None:
+            try:
+                if (int((device / 'vendor').read_text().strip(), 0) != vendor_id
+                        or int((device / 'device').read_text().strip(), 0) != device_id):
+                    continue
+            except (OSError, ValueError):
+                continue
+        chosen = device
+        break
+    if chosen is None:
+        return None
+    try:
+        total = sum(int((chosen / name).read_text()) for name in
+                    ('mem_info_vram_total', 'mem_info_gtt_total'))
+        used = sum(int((chosen / name).read_text()) for name in
+                   ('mem_info_vram_used', 'mem_info_gtt_used'))
+    except (OSError, ValueError):
+        return None
+    free_mib = (total - used) // 1048576
+    return free_mib if free_mib > 0 else None
+
+
 def memory_budgets_mib(ncnn=None, gpu_index: int = 0) -> tuple[int | None, int | None]:
-    """Read available RAM and the selected Vulkan device's heap budget."""
+    """Read available RAM and the selected device's usable GPU memory.
+
+    The GPU figure is ncnn's heap budget, raised to the total free
+    VRAM+GTT on integrated AMD devices (see _amd_integrated_gpu_free_mib).
+    """
     ram = gpu = None
     try:
         if platform.system() == 'Linux':
@@ -105,6 +158,9 @@ def memory_budgets_mib(ncnn=None, gpu_index: int = 0) -> tuple[int | None, int |
             gpu = value if value > 0 else None
         except (AttributeError, RuntimeError, TypeError, ValueError):
             pass
+        total_free = _amd_integrated_gpu_free_mib(ncnn, gpu_index)
+        if total_free is not None:
+            gpu = total_free if gpu is None else max(gpu, total_free)
     return ram, gpu
 
 
@@ -125,7 +181,12 @@ def resolve_part_size_mib(device_name: str, requested: int | None,
         weights = None
     if weights is not None:
         # Reserve room for activations, staging and CPU-side weight loading.
-        ram_needed, gpu_needed = weights * 1.5 + 1024, weights * 1.25 + 256
+        # Measured FP32 resident peaks (PS4 ultra): process RSS grows by
+        # about 0.5x the weight size while loading and device memory by
+        # the weights plus activation pools (about 360 MiB). The factors
+        # below keep roughly 2x headroom over those peaks; the former
+        # 1.5x RAM estimate never selected residency on PS4.
+        ram_needed, gpu_needed = weights + 1024, weights * 1.25 + 256
         limited = [budget for budget, needed in ((ram, ram_needed), (gpu, gpu_needed))
                    if budget is not None and budget < needed]
         size = 0
@@ -134,17 +195,20 @@ def resolve_part_size_mib(device_name: str, requested: int | None,
             # budget, rather than splitting every small-memory device at 128.
             targets = []
             if ram is not None:
-                targets.append((ram - 1024) / 1.5)
+                targets.append(float(ram - 1024))
             if gpu is not None:
                 targets.append((gpu - 256) / 1.25)
             target = max(64, min(targets))
             size = 64
             while size * 2 <= target:
                 size *= 2
-        if ps4_radv and weights > 128 and (size == 0 or size > 128):
+        if ps4_radv and weights > 128 and size > 128:
             # Liverpool reset during a 1024 MiB target / 1215 MiB section,
-            # despite the reported RAM/GPU budgets. Capacity alone is not a
-            # reliable indication that this driver can execute larger sections.
+            # despite the reported RAM/GPU budgets, so positive section
+            # targets stay capped at the measured 128 MiB. Residency (0)
+            # is not capped: the full FP32 set was measured resident and
+            # stable on this device, and the budget check above already
+            # requires it to fit with headroom.
             size = 128
             print('[INFO] ncnn PS4 RADV: 大きな区間でGPUリセットが報告されたため、'
                   '自動分割目安を実機検証済みの128 MiB以下に制限します。', flush=True)
@@ -357,16 +421,28 @@ class StreamingNcnnRuntimeModel(NcnnRuntimeModel):
         self.batch_limit = int(batch_limit)
         self.part_directory, self.parts = partition_model(model_prefix, part_size_mib)
         self.gpu_index = gpu_index
+        # Read budgets before the provisional first-section load below:
+        # freed Vulkan buffers stay in the driver BO cache briefly, which
+        # depresses both the heap budget and sysfs free memory right
+        # after close() and would wrongly disable residency.
+        budgets = None
+        try:
+            import ncnn as _ncnn
+
+            budgets = memory_budgets_mib(_ncnn, gpu_index)
+        except Exception:
+            budgets = None
         first = self.part_directory / self.parts[0]['param']
         super().__init__(metadata, preprocessor,
                          Path(str(first)[:-len('.ncnn.param')]), gpu_index, precision)
         self.close()
-        self._prepare_streaming_state()
+        self._prepare_streaming_state(budgets=budgets)
         print(f'[INFO] ncnn streaming: {len(self.parts)} sections, '
               f'largest {max(p["bytes"] for p in self.parts) / 1048576:.1f} MiB weights',
               flush=True)
 
-    def _prepare_streaming_state(self, prefetch: bool | None = None) -> None:
+    def _prepare_streaming_state(self, prefetch: bool | None = None,
+                                 budgets: tuple[int | None, int | None] | None = None) -> None:
         """Create the section loader state; tests may set up without a GPU."""
         self._prefetch_stop = object()
         self._inference_lock = threading.Lock()
@@ -384,9 +460,11 @@ class StreamingNcnnRuntimeModel(NcnnRuntimeModel):
         self._resident_lock = threading.Lock()
         self._resident_cache = OrderedDict()
         if prefetch is None:
-            import ncnn
+            if budgets is None:
+                import ncnn
 
-            ram_mib, gpu_budget = memory_budgets_mib(ncnn, self.gpu_index)
+                budgets = memory_budgets_mib(ncnn, self.gpu_index)
+            ram_mib, gpu_budget = budgets
             largest_mib = max(part['bytes'] for part in self.parts) / 1048576
             # The loader keeps at most one more section resident; devices that
             # cannot report a budget stay on the synchronous execution path.

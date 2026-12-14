@@ -1,5 +1,10 @@
 # 実装履歴
 
+## 2026-12-14
+
+- `ncnn_backend.py`: ncnn自動選択がPS4で常駐を選べなかった予算計算を修正。統合AMD GPUではRADV報告のvisible heap予算（VRAM+GTT合計の再配分2/3）ではなくsysfsのVRAM+GTT空き合計を使い、分割実行の予算照会を仮の第1区間ロード前へ移してBOキャッシュ残留による過小評価を避け、RAM必要量の推定を実測RSSピーク基準（重み＋1,024MiB）へ改め、PS4の128MiB上限は正の分割目安にだけ適用して常駐（0）を許可した。
+- PS4 Liverpoolでonnx2ncnn版ultra FP32を実測。分割なし常駐は4,248.36ms/枚（RSSピーク1,388.93MiB、VRAMピーク3,121.90MiB）、修正後の自動選択でも常駐が有効になりb1 4,258.85ms/枚・b4 4,259.48ms/枚。精度は分割実行と完全一致（CPU参照比は2026-12-09測定で最大差4.35e-6・タグ差0）。`syncshaders`無効化は無効果のため既定を維持し、fp16-storageは非有限出力で停止。詳細は`BENCHMARKS.md`と`benchmarks/ps4_resident_20261214/`へ記録。通常テスト205件（skip 31）成功。
+
 ## 2026-10-16
 
 - `ncnn_backend.py`: 分割ストリーミング実行（`StreamingNcnnRuntimeModel`）で、次区間のparam/binを専用スレッドがGPU推論と並行して事前構築する先読みを追加。
