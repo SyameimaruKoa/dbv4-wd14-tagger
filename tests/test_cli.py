@@ -191,6 +191,50 @@ class CliShortOptionTests(unittest.TestCase):
                     self.assertEqual(args.batch_size, 1 if enabled else 4)
                     self.assertEqual(args.io_workers, 0 if enabled else 2)
 
+    def test_client_mode_skips_automatic_low_memory(self):
+        output = io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", [
+                "tagger", "--mode", "client", "--host", "127.0.0.1",
+                "--batch-size", "4", "--io-workers", "2", "example.png",
+            ]),
+            mock.patch.object(tagger.memory_policy, "detect_low_memory",
+                              return_value=(True, ["RAM 15.02 GiB < 16 GiB"], 15 * 1024 ** 3, None)) as detect,
+            mock.patch.object(tagger, "process_images") as process,
+            contextlib.redirect_stdout(output),
+        ):
+            tagger.main()
+            detect.assert_not_called()
+            args = process.call_args.args[0]
+            self.assertFalse(args.low_memory)
+            self.assertEqual(args.batch_size, 4)
+            self.assertEqual(args.io_workers, 2)
+            self.assertNotIn("低メモリモードを自動有効化", output.getvalue())
+
+    def test_client_mode_explicit_low_memory_is_inert_with_warning(self):
+        output = io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", [
+                "tagger", "--mode", "client", "--host", "127.0.0.1", "--low-memory",
+                "--batch-size", "4", "--io-workers", "2", "example.png",
+            ]),
+            mock.patch.object(tagger.memory_policy, "detect_low_memory",
+                              return_value=(True, ["RAM 15.02 GiB < 16 GiB"], 15 * 1024 ** 3, None)) as detect,
+            mock.patch.object(tagger, "process_images") as process,
+            contextlib.redirect_stdout(output),
+        ):
+            tagger.main()
+            detect.assert_not_called()
+            args = process.call_args.args[0]
+            self.assertFalse(args.low_memory)
+            self.assertEqual(args.batch_size, 4)
+            self.assertEqual(args.io_workers, 2)
+            self.assertIn(
+                "[WARN] Clientモードでは低メモリモードは無効です (Clientはモデルを持たないため)。",
+                output.getvalue(),
+            )
+            self.assertNotIn("batch-size=1", output.getvalue())
+
     def test_low_memory_server_limits_batch_and_workers(self):
         for enabled in (False, True):
             with self.subTest(low_memory=enabled):

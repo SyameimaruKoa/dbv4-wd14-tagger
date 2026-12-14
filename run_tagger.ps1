@@ -153,27 +153,6 @@
 .PARAMETER WslInteractive
     コンテナへ標準入力を接続する。Loginでは自動接続。
 
-.EXAMPLE
-    # 初回セットアップ (何もしない)
-    .\run_tagger.ps1
-
-    # Hugging Faceへログイン
-    .\run_tagger.ps1 -Login
-
-    # 通常実行 (タグ付け＋レポート)
-    .\run_tagger.ps1 -Path "C:\Images" -Gpu
-
-    # フォルダ整理のみ (タグ付けなし)
-    .\run_tagger.ps1 -Path "C:\Images" -Organize
-
-    # 全部入り (タグ付け＋整理＋レポート)
-    .\run_tagger.ps1 -Path "C:\Images" -Tag -Organize -Gpu
-
-    # highプロファイル＋RAWスコア記録有効
-    .\run_tagger.ps1 -Path "C:\Images" -Gpu -ModelProfile high -RecordRatio
-
-    # 推論スキップ高速再整理（DBV4 RAWスコアを利用）
-    .\run_tagger.ps1 -Path "C:\Images" -Organize -ModelProfile balanced
 #>
 
 [CmdletBinding()]
@@ -356,10 +335,6 @@ function Show-Help {
     Write-Host "  ★ 通常解析ではタグ付けとレポート作成が有効（-oでタグ付けOFF、-zでレポートOFF）。"
     Write-Host "  前処理済み転送に失敗した場合は元画像送信で続行。"
     Write-Host ""
-    Write-Host "実行例:" -ForegroundColor Yellow
-    Write-Host "    .\run_tagger.ps1 -ws -p C:\Images -g"
-    Write-Host "    .\run_tagger.ps1 -ws -s -ep intel -m ultra"
-    Write-Host "    .\run_tagger.ps1 -ws -ac Build"
     if ($Wsl) {
         Write-Host ""
         Write-Host "WSLコンテナの設定（共通の処理引数は上記と同じ）:" -ForegroundColor Yellow
@@ -374,28 +349,6 @@ function Show-Help {
         Write-Host "    -it                   標準入力を接続"
         Write-Host "    引数なしの-wsはLinux環境のセットアップのみを行います。"
     }
-    Write-Host "    # 初回セットアップ（何もしない）"
-    Write-Host "    .\run_tagger.ps1"
-    Write-Host ""
-    Write-Host "    # Hugging Faceへログイン"
-    Write-Host "    .\run_tagger.ps1 -lo"
-    Write-Host ""
-    Write-Host "    # 通常実行（タグ付け＋レポート＋GPU）"
-    Write-Host "    .\run_tagger.ps1 -p C:\Images -g"
-    Write-Host ""
-    Write-Host "    # フォルダ整理のみ（タグ付けなし）"
-    Write-Host "    .\run_tagger.ps1 -p C:\Images -o"
-    Write-Host "    .\run_tagger.ps1 -c -j google-colab -p C:\Images -um p"
-    Write-Host ""
-    Write-Host "    # 全部入り（タグ付け＋整理＋レポート＋GPU）"
-    Write-Host "    .\run_tagger.ps1 -p C:\Images -o -t -g"
-    Write-Host ""
-    Write-Host "    # highプロファイル＋RAWスコア記録有効"
-    Write-Host "    .\run_tagger.ps1 -p C:\Images -g -m high -RecordRatio"
-    Write-Host ""
-    Write-Host "    # 推論スキップ高速再整理（DBV4 RAWスコアを利用）"
-    Write-Host "    .\run_tagger.ps1 -p C:\Images -o -m balanced"
-    Write-Host ""
 }
 
 if ($Help -or ($Wsl -and $WslAction -eq 'Help') -or ($RemainingArgs -contains '--help') -or ($RemainingArgs -contains '-h')) { Show-Help; exit }
@@ -650,6 +603,7 @@ function Get-VenvName {
 
 function Prepare-Environment {
     param ([bool]$UseGpu, [bool]$IsClient, [string]$SelectedProvider, [string]$BackendMode)
+    $script:PreparedPython = $null
     if (-not $BackendMode) {
         $BackendMode = if ($IsClient) { 'client' } else { Get-BackendMode $SelectedProvider }
     }
@@ -695,16 +649,35 @@ function Prepare-Environment {
         $PipEx = Join-Path $Bin "pip"
     }
 
-    if ($IsClient) {
-        & $PyEx -c "import huggingface_hub, numpy, PIL, onnxruntime" 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "[INFO] Clientは既存の仮想環境を再利用します: $VenvName"
-            return $PyEx
+    $ImportModules = @('huggingface_hub', 'numpy', 'PIL', 'onnxruntime')
+    switch ($SelectedProvider) {
+        'tensorrt' { $ImportModules += 'tensorrt' }
+        'intel' { $ImportModules += 'openvino' }
+        'webgpu' { $ImportModules += 'onnxruntime_ep_webgpu' }
+        'ncnn' { $ImportModules += 'ncnn' }
+        default {
+            switch ($BackendMode) {
+                'intel' { $ImportModules += 'openvino' }
+                'webgpu' { $ImportModules += 'onnxruntime_ep_webgpu' }
+                'ncnn' { $ImportModules += 'ncnn' }
+            }
         }
+    }
+    $ImportCheck = 'import ' + ($ImportModules -join ', ')
+    & $PyEx -c $ImportCheck 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        if ($IsClient) {
+            Write-Host "[INFO] Clientは既存の仮想環境を再利用します: $VenvName"
+        }
+        else {
+            Write-Host "[INFO] 既存の仮想環境を再利用します: $VenvName"
+        }
+        $script:PreparedPython = $PyEx
+        return
     }
 
     Write-Host "  -> ライブラリの確認・インストールを行います..." -ForegroundColor Yellow
-    & $PipEx install --upgrade pip -q 2>$null | Out-Null
+    & $PipEx install --upgrade pip
     $ReqFile = Join-Path $ScriptDir "requirements.txt"
 
     if ($IsWindowsOS) {
@@ -730,27 +703,28 @@ function Prepare-Environment {
             }
         }
         if ($OnnxPackage) {
-            & $PipEx install -r $ReqFile $OnnxPackage @ExtraPackages -q | Out-Null
+            & $PipEx install -r $ReqFile $OnnxPackage @ExtraPackages
         }
         else {
-            & $PipEx install -r $ReqFile -q | Out-Null
+            & $PipEx install -r $ReqFile
         }
         if ($LASTEXITCODE -ne 0) { throw "依存パッケージのインストールに失敗しました。" }
-        return $PyEx
+        $script:PreparedPython = $PyEx
+        return
     }
 
     # Linux: 現行 run_tagger.sh のバックエンド別インストールを再現する
     switch ($BackendMode) {
         'client' {
-            & $PipEx install -r $ReqFile onnxruntime -q | Out-Null
+            & $PipEx install -r $ReqFile onnxruntime
         }
         'nvidia' {
             $Architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
             if ($Architecture -eq 'Arm64') {
                 Write-Host "[INFO] ARM64 (Tegra / Jetson / Switch) 環境を検出しました。"
-                & $PipEx install -r $ReqFile onnxruntime-gpu -q 2>$null | Out-Null
+                & $PipEx install -r $ReqFile onnxruntime-gpu
                 if ($LASTEXITCODE -ne 0) {
-                    & $PipEx install -r $ReqFile onnxruntime -q | Out-Null
+                    & $PipEx install -r $ReqFile onnxruntime
                 }
             }
             else {
@@ -758,17 +732,17 @@ function Prepare-Environment {
                 if ($SelectedProvider -eq 'tensorrt') {
                     $NvidiaPackages += 'tensorrt-cu12<11'
                 }
-                & $PipEx install -r $ReqFile @NvidiaPackages -q | Out-Null
+                & $PipEx install -r $ReqFile @NvidiaPackages
             }
         }
         'intel' {
-            & $PipEx install -r $ReqFile 'onnxruntime-openvino==1.24.1' 'openvino==2025.4.1' -q | Out-Null
+            & $PipEx install -r $ReqFile 'onnxruntime-openvino==1.24.1' 'openvino==2025.4.1'
         }
         'webgpu' {
-            & $PipEx install -r $ReqFile onnxruntime onnxruntime-ep-webgpu -q | Out-Null
+            & $PipEx install -r $ReqFile onnxruntime onnxruntime-ep-webgpu
         }
         'ncnn' {
-            & $PipEx install -r $ReqFile onnxruntime ncnn -q | Out-Null
+            & $PipEx install -r $ReqFile onnxruntime ncnn
         }
         'amd' {
             $FindLinks = @(
@@ -776,15 +750,15 @@ function Prepare-Environment {
                 '-f', 'https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.1/'
             )
             if ($SelectedProvider -eq 'migraphx') {
-                & $PipEx install -r $ReqFile onnxruntime-migraphx @FindLinks -q | Out-Null
+                & $PipEx install -r $ReqFile onnxruntime-migraphx @FindLinks
             }
             elseif ($SelectedProvider -eq 'rocm') {
-                & $PipEx install -r $ReqFile onnxruntime-rocm @FindLinks -q | Out-Null
+                & $PipEx install -r $ReqFile onnxruntime-rocm @FindLinks
             }
             else {
-                & $PipEx install -r $ReqFile onnxruntime-rocm @FindLinks -q 2>$null | Out-Null
+                & $PipEx install -r $ReqFile onnxruntime-rocm @FindLinks
                 if ($LASTEXITCODE -ne 0) {
-                    & $PipEx install -r $ReqFile onnxruntime-migraphx @FindLinks -q | Out-Null
+                    & $PipEx install -r $ReqFile onnxruntime-migraphx @FindLinks
                 }
             }
             if ($LASTEXITCODE -ne 0) { throw "AMDライブラリのインストールに失敗しました。" }
@@ -805,11 +779,12 @@ function Prepare-Environment {
             }
         }
         default {
-            & $PipEx install -r $ReqFile onnxruntime -q | Out-Null
+            & $PipEx install -r $ReqFile onnxruntime
         }
     }
     if ($LASTEXITCODE -ne 0) { throw "依存パッケージのインストールに失敗しました。" }
-    return $PyEx
+    $script:PreparedPython = $PyEx
+    return
 }
 
 function Get-LinuxGpuVendor {
@@ -1075,6 +1050,8 @@ print(":".join(list(dict.fromkeys([p for p in paths if p and os.path.exists(p)])
 
 function Invoke-AutoProvider {
     param ([hashtable]$Selection, [string[]]$ApplicationArgs)
+    $script:AutoProviderExitCode = 1
+    $script:AutoProviderSelectedProvider = $null
     $DetectedVendor = $Selection.Vendor
     foreach ($Candidate in $Selection.Candidates) {
         Write-Host "[INFO] 自動Provider候補を検証します: $Candidate" -ForegroundColor Cyan
@@ -1082,8 +1059,10 @@ function Invoke-AutoProvider {
         $VenvName = Get-VenvName -SelectedProvider $Candidate -BackendMode $Mode -IsClient $false -Windows $IsWindowsOS
         $VenvDir = Join-Path $ScriptDir $VenvName
         try {
-            $CandidatePython = Prepare-Environment -UseGpu ($Candidate -ne 'cpu') -IsClient $false `
+            Prepare-Environment -UseGpu ($Candidate -ne 'cpu') -IsClient $false `
                 -SelectedProvider $Candidate -BackendMode $Mode
+            $CandidatePython = $script:PreparedPython
+            if (-not $CandidatePython) { throw '準備したPythonのパスを取得できません。' }
         }
         catch {
             Write-Warning "${Candidate}の環境を準備できませんでした: $($_.Exception.Message)"
@@ -1120,10 +1099,14 @@ function Invoke-AutoProvider {
         $Ready = Test-Path -LiteralPath $ReadyFile
         Remove-Item -LiteralPath $ReadyFile -Force -ErrorAction SilentlyContinue
         if ($Ready) {
-            return $Result
+            $script:AutoProviderExitCode = $Result
+            $script:AutoProviderSelectedProvider = $Candidate
+            return
         }
         if ($Result -ge 128) {
-            return $Result
+            $script:AutoProviderExitCode = $Result
+            $script:AutoProviderSelectedProvider = $Candidate
+            return
         }
         if ($Candidate -eq 'tensorrt' -and $IsWindowsOS -and
             (Test-ProviderAvailability -PythonExecutable $CandidatePython -SelectedProvider 'cuda' -Vendor $null)) {
@@ -1132,7 +1115,9 @@ function Invoke-AutoProvider {
         Write-Warning "${Candidate}の起動検証に失敗しました。"
     }
     Write-Warning '利用可能なProviderがありません。'
-    return 1
+    $script:AutoProviderExitCode = 1
+    $script:AutoProviderSelectedProvider = $null
+    return
 }
 
 function Test-ProviderAvailability {
@@ -1243,7 +1228,8 @@ if ($PSBoundParameters.Count -eq 0 -and (-not $RemainingArgs)) {
     Write-Host "使い方がわからない場合は -Help を参照するのじゃ。"
 
     # Config生成のために一度CPU環境で実行
-    $Py = Prepare-Environment -UseGpu $false -IsClient $false
+    Prepare-Environment -UseGpu $false -IsClient $false
+    $Py = $script:PreparedPython
     & $Py $PythonScript --gen-config
     exit
 }
@@ -1276,8 +1262,10 @@ elseif (-not $BackendMode) {
 
 if ($AutoSelection) {
     $ApplicationArgs = @(Get-TaggerArguments)
-    $Result = Invoke-AutoProvider -Selection $AutoSelection -ApplicationArgs $ApplicationArgs
-    exit $Result
+    $script:AutoProviderExitCode = 1
+    $script:AutoProviderSelectedProvider = $null
+    Invoke-AutoProvider -Selection $AutoSelection -ApplicationArgs $ApplicationArgs
+    exit $script:AutoProviderExitCode
 }
 
 $ApplicationArgs = @(Get-TaggerArguments)
@@ -1287,13 +1275,14 @@ if ($BackendMode -eq 'cpu' -or $BackendMode -eq 'client') {
 }
 $VenvName = Get-VenvName -SelectedProvider $Provider -BackendMode $BackendMode -IsClient $Client -Windows $IsWindowsOS
 $VenvDir = Join-Path $ScriptDir $VenvName
-$VenvPython = Prepare-Environment -UseGpu $Gpu -IsClient $Client -SelectedProvider $Provider -BackendMode $BackendMode
+Prepare-Environment -UseGpu $Gpu -IsClient $Client -SelectedProvider $Provider -BackendMode $BackendMode
+$VenvPython = $script:PreparedPython
 $DetectedVendor = if ($IsWindowsOS) { $null } else { Get-LinuxGpuVendor }
 Prepare-BackendEnvironment -BackendMode $BackendMode -VenvDir $VenvDir `
     -TensorRtLibDirArg $TensorRtLibDir -DetectedVendor $DetectedVendor
 
 if ($IsWindowsOS -and $BackendMode -eq 'directml' -and $TargetVendor -and -not $Client) {
-    $null = Prepare-Environment -UseGpu $true -IsClient $false -SelectedProvider 'webgpu'
+    Prepare-Environment -UseGpu $true -IsClient $false -SelectedProvider 'webgpu'
 }
 if (-not $IsWindowsOS -and $BackendMode -eq 'amd' -and -not $Client) {
     & $VenvPython -c 'import onnxruntime as ort, sys; p=ort.get_available_providers(); print("[INFO] AMD providers:", p); sys.exit(0 if any(x in p for x in ("MIGraphXExecutionProvider", "ROCMExecutionProvider")) else 1)'

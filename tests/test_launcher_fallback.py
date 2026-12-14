@@ -57,7 +57,8 @@ $ApplicationArgs = @('--model-profile', 'ultra')
 function Prepare-Environment {{
     param ([bool]$UseGpu, [bool]$IsClient, [string]$SelectedProvider, [string]$BackendMode)
     $name = Get-VenvName -SelectedProvider $SelectedProvider -BackendMode $BackendMode -IsClient $IsClient -Windows $false
-    return (Join-Path $ScriptDir "$name/bin/python")
+    $script:PreparedPython = Join-Path $ScriptDir "$name/bin/python"
+    return
 }}
 function Prepare-BackendEnvironment {{
     param ([string]$BackendMode, [string]$VenvDir, [string]$TensorRtLibDirArg, [string]$DetectedVendor)
@@ -66,7 +67,8 @@ $selection = @{{
     Vendor = $env:VENDOR
     Candidates = @(Get-AutoCandidates -Vendor $env:VENDOR -IsWindowsOS $false -RocmAvailable $true)
 }}
-exit (Invoke-AutoProvider -Selection $selection -ApplicationArgs $ApplicationArgs)
+Invoke-AutoProvider -Selection $selection -ApplicationArgs $ApplicationArgs
+exit $script:AutoProviderExitCode
 '''
             probe = root / 'probe.ps1'
             probe.write_text(script, encoding='utf-8-sig')
