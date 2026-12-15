@@ -12,7 +12,7 @@ fi
 SCRIPT_DIR="$(cd -- "$SCRIPT_DIR" && pwd)"
 
 download_pwsh() {
-    local os arch asset install_cmd version url dest tmpdir
+    local os arch asset install_cmd extra_cmd="" version url dest tmpdir
     os="$(uname -s)"
     arch="$(uname -m)"
     case "$arch" in
@@ -42,9 +42,10 @@ download_pwsh() {
     tmpdir="${TMPDIR:-/tmp}"
     case "$os" in
         Linux)
-            local distro=""
+            local distro="" distro_like=""
             if [ -r /etc/os-release ]; then
                 distro="$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')"
+                distro_like="$(sed -n 's/^ID_LIKE=//p' /etc/os-release | tr -d '"')"
             fi
             case "$distro" in
                 debian|ubuntu)
@@ -63,8 +64,15 @@ download_pwsh() {
                     esac
                     install_cmd="sudo dnf install -y \"\$DEST\""
                     ;;
+                arch|cachyos|manjaro|endeavouros|garuda|artix)
+                    asset=""
+                    extra_cmd="AUR でも導入できます: yay -S powershell-bin  (paru の場合は paru -S powershell-bin)"
+                    ;;
                 *)
                     asset=""
+                    if [ "${distro_like#*arch}" != "$distro_like" ]; then
+                        extra_cmd="AUR でも導入できます: yay -S powershell-bin  (paru の場合は paru -S powershell-bin)"
+                    fi
                     ;;
             esac
             if [ -z "$asset" ]; then
@@ -99,6 +107,9 @@ download_pwsh() {
     echo "[INFO] ダウンロード完了: $dest" >&2
     echo "[INFO] 次のコマンドでインストールしてください:" >&2
     eval "echo \"$install_cmd\"" >&2
+    if [ -n "$extra_cmd" ]; then
+        echo "[INFO] $extra_cmd" >&2
+    fi
 }
 
 if ! command -v pwsh >/dev/null 2>&1; then
