@@ -22,12 +22,23 @@ download_pwsh() {
         *) echo "[ERROR] 未対応のアーキテクチャです: $arch" >&2; return 1 ;;
     esac
 
-    # Arch系は公式パッケージが無く AUR で導入できるため、ダウンロードせず案内のみ
+    # Arch系は AUR、Bazzite は Homebrew で導入できるため、ダウンロードせず案内のみ
     if [ "$os" = "Linux" ] && [ -r /etc/os-release ]; then
         local distro_id distro_like_id
         distro_id="$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')"
         distro_like_id="$(sed -n 's/^ID_LIKE=//p' /etc/os-release | tr -d '"')"
         case "$distro_id" in
+            bazzite)
+                echo "[INFO] pwsh が見つかりません。Homebrew から PowerShell 7 を導入してください:" >&2
+                if [ "$(id -u)" = "0" ]; then
+                    echo "[INFO] brew は root では使えません。通常ユーザーで実行してください:" >&2
+                    echo "sudo -u ${SUDO_USER:-<通常ユーザー>} brew install powershell" >&2
+                    echo "[INFO] 導入後は PATH に /home/linuxbrew/.linuxbrew/bin を追加してください。" >&2
+                else
+                    echo "brew install powershell" >&2
+                fi
+                return 0
+                ;;
             arch|cachyos|manjaro|endeavouros|garuda|artix)
                 echo "[INFO] pwsh が見つかりません。AUR から PowerShell 7 を導入してください:" >&2
                 echo "yay -S powershell-bin" >&2
