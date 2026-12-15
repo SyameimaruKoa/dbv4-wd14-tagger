@@ -71,9 +71,9 @@ MODEL_PROFILES: Dict[str, Dict[str, Any]] = {
         "model_file": "model.onnx",
         "model_external_files": ["model.onnx_data"],
         "vram_warning": (
-            "ultraはメモリを大量に使います"
-            "(重み約2.6GiB常駐、DirectML・batch4でVRAMピーク6,583MiB実測)。"
-            "統合GPUやPS4級でも動作しますが、空き不足時はbatch-sizeを下げてください。"
+            "ultraはメモリを大量に使います。"
+            "最も少ないPS4でもVRAM 512MiB+GTT約2.7GiB(重み約2.6GiB常駐)を使います。"
+            "空き不足時はbatch-sizeを下げてください。"
         ),
         "tags_file": "selected_tags.csv",
         "preprocess_file": "preprocess.json",
