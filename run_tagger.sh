@@ -30,7 +30,13 @@ download_pwsh() {
         case "$distro_id" in
             bazzite)
                 echo "[INFO] pwsh が見つかりません。Homebrew から PowerShell 7 を導入してください:" >&2
-                echo "brew install powershell" >&2
+                if [ "$(id -u)" = "0" ]; then
+                    echo "[INFO] brew は root では使えません。通常ユーザーで実行してください:" >&2
+                    echo "sudo -u ${SUDO_USER:-<通常ユーザー>} brew install powershell" >&2
+                    echo "[INFO] 導入後は PATH に /home/linuxbrew/.linuxbrew/bin を追加してください。" >&2
+                else
+                    echo "brew install powershell" >&2
+                fi
                 return 0
                 ;;
             arch|cachyos|manjaro|endeavouros|garuda|artix)
