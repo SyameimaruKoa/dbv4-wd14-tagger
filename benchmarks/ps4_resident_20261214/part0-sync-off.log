@@ -1,0 +1,13 @@
+[probe] syncshaders disabled: env cleared, configure patched
+[0 AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)]  queueC=1[4]  queueT=0[1]  prefer-slm=0  rebar=1  r-score=11
+[0 AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)]  fp16-p/s/u/a=1/1/1/0  int8-p/s/u/a=1/1/1/1  bf16-p/s=1/0
+[0 AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)]  subgroup=64(64~64)  ops=1/1/1/1/1/1/1/1/1/1
+[0 AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)]  fp16-cm=0  int8-cm=0  bf16-cm=0  fp8-cm=0  fp6-cm=0  fp4-cm=0
+[WARN] ultraはRTX 2070 Max-Q・DirectML・batch-size=4でピーク6,583MiB、測定前を除く増分5,743MiBを確認済みです。8GB以上のGPUを推奨し、空き容量不足時はbatch-sizeを下げてください。
+[INFO] ncnn Vulkan GPU 0 (AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)): ultra, fp32, ラベル数 12476
+[probe] loaded in 51.36s class=NcnnRuntimeModel resident_budget=None prefetch=None
+[probe] warmup 4.25s
+[probe] iter 1: 4254.10 ms
+[probe] iter 2: 4253.28 ms
+[probe] iter 3: 4248.91 ms
+[probe] DONE median 4253.28 ms maxdiff_vs_dec9 0.000e+00 tagdiff 0
