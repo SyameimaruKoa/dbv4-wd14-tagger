@@ -74,6 +74,141 @@ def vulkan_device(ncnn, gpu_index: int) -> str:
     return name
 
 
+_VK_DEVICE_LOCAL = 0x00000001
+_VK_HOST_VISIBLE = 0x00000002
+_VK_HOST_COHERENT = 0x00000004
+_VK_HOST_CACHED = 0x00000008
+
+
+def _is_ps4_radv_device(device_name: str) -> bool:
+    return any(part in (device_name or '').lower()
+               for part in ('liverpool', 'playstation 4', 'radv oberon'))
+
+
+def select_fast_gtt_memory_type(memory_types, heap_flags) -> int | None:
+    """First host-visible coherent GTT type that RADV serves at full bandwidth.
+
+    On Liverpool the only uncached shared type (HOST_VISIBLE|HOST_COHERENT,
+    neither DEVICE_LOCAL nor HOST_CACHED, on a non-device-local heap) streams
+    at about 134 GiB/s even when physically in GTT, while the cached shared
+    type and the host-visible device-local type spilled into GTT both stream
+    at about 14 GiB/s (measured 2026-12-15). Activation
+    buffers dominate inference traffic, so ncnn's stock blob type choice
+    (device-local host-visible, spilling to GTT once VRAM fills) costs most
+    of the 512 MiB-PS4 slowdown; weights alone cost little.
+    """
+    for index, (flags, heap_index) in enumerate(memory_types):
+        if heap_index >= len(heap_flags) or heap_flags[heap_index] & _VK_DEVICE_LOCAL:
+            continue
+        if (flags & (_VK_HOST_VISIBLE | _VK_HOST_COHERENT)) == _VK_HOST_VISIBLE | _VK_HOST_COHERENT \
+                and not flags & (_VK_DEVICE_LOCAL | _VK_HOST_CACHED):
+            return index
+    return None
+
+
+def _query_vulkan_memory_types(gpu_index: int):
+    """Enumerate Vulkan memory types via libvulkan; None when unavailable."""
+    if platform.system() != 'Linux':
+        return None
+    try:
+        import ctypes
+        import struct
+
+        vk = ctypes.CDLL('libvulkan.so.1')
+
+        class InstanceCreateInfo(ctypes.Structure):
+            _fields_ = [('sType', ctypes.c_uint32), ('pNext', ctypes.c_void_p),
+                        ('flags', ctypes.c_uint32), ('pApplicationInfo', ctypes.c_void_p),
+                        ('enabledLayerCount', ctypes.c_uint32),
+                        ('ppEnabledLayerNames', ctypes.c_void_p),
+                        ('enabledExtensionCount', ctypes.c_uint32),
+                        ('ppEnabledExtensionNames', ctypes.c_void_p)]
+
+        instance = ctypes.c_void_p()
+        if vk.vkCreateInstance(ctypes.byref(InstanceCreateInfo(1, None, 0, None, 0, None, 0, None)),
+                               None, ctypes.byref(instance)) != 0:
+            return None
+        try:
+            count = ctypes.c_uint32(0)
+            if vk.vkEnumeratePhysicalDevices(instance, ctypes.byref(count)) != 0 or not count.value:
+                return None
+            devices = (ctypes.c_void_p * count.value)()
+            if vk.vkEnumeratePhysicalDevices(instance, ctypes.byref(count), devices) != 0:
+                return None
+            chosen = devices[gpu_index] if gpu_index < count.value else devices[0]
+            for handle in devices:
+                props = ctypes.create_string_buffer(4096)
+                vk.vkGetPhysicalDeviceProperties(handle, props)
+                if 'liverpool' in props.raw[20:276].split(b'\0', 1)[0].decode(errors='ignore').lower():
+                    chosen = handle
+                    break
+            raw = ctypes.create_string_buffer(2048)
+            vk.vkGetPhysicalDeviceMemoryProperties(chosen, raw)
+            type_count = struct.unpack_from('<I', raw, 0)[0]
+            types = [struct.unpack_from('<II', raw, 4 + 8 * i) for i in range(min(type_count, 32))]
+            heap_count = struct.unpack_from('<I', raw, 4 + 32 * 8)[0]
+            heap_flags = [struct.unpack_from('<QII', raw, 8 + 32 * 8 + 16 * i)[1]
+                          for i in range(min(heap_count, 32))]
+            return types, heap_flags
+        finally:
+            vk.vkDestroyInstance(instance, None)
+    except Exception:
+        return None
+
+
+def fast_gtt_memory_type_index(gpu_index: int) -> int | None:
+    queried = _query_vulkan_memory_types(gpu_index)
+    if queried is None:
+        return None
+    types, heap_flags = queried
+    return select_fast_gtt_memory_type(types, heap_flags)
+
+
+def _make_fast_gtt_blob_allocators(ncnn, gpu_index: int) -> list:
+    """Preset blob/workspace allocators to the fast GTT type, when available."""
+    allocator_type = getattr(ncnn, 'VkBlobAllocator', None)
+    get_device = getattr(ncnn, 'get_gpu_device', None)
+    if allocator_type is None or not callable(get_device):
+        return []
+    type_index = fast_gtt_memory_type_index(gpu_index)
+    if type_index is None:
+        print('[INFO] ncnn PS4 RADV: 高速な共有メモリタイプが見つからないため'
+              '標準の活性化配置を使います。', flush=True)
+        return []
+    try:
+        device = get_device(gpu_index)
+        pair = []
+        for _ in range(2):
+            allocator = allocator_type(device)
+            allocator.buffer_memory_type_index = type_index
+            allocator.mappable = True
+            allocator.coherent = True
+            pair.append(allocator)
+        probe = pair[0].fastMalloc(1024)
+        if probe is None:
+            raise RuntimeError('高速な共有メモリタイプで割り当てできません')
+        pair[0].fastFree(probe)
+    except Exception as exc:
+        print(f'[WARN] ncnn PS4 RADV: 活性化配置の変更に失敗したため標準配置を使います: {exc}',
+              flush=True)
+        return []
+    print(f'[INFO] ncnn PS4 RADV: 活性化バッファを高速な共有メモリタイプ '
+          f'(type={type_index}) に配置します。', flush=True)
+    return pair
+
+
+def _attach_fast_gtt_blob_allocators(net, allocators) -> None:
+    if not allocators:
+        return
+    opt = getattr(net, 'opt', None)
+    if opt is None:
+        return
+    if hasattr(opt, 'blob_vkallocator'):
+        opt.blob_vkallocator = allocators[0]
+    if hasattr(opt, 'workspace_vkallocator') and len(allocators) > 1:
+        opt.workspace_vkallocator = allocators[1]
+
+
 def _amd_integrated_gpu_free_mib(ncnn, gpu_index: int) -> int | None:
     """Free VRAM+GTT on an integrated AMD device, or None if not applicable.
 
@@ -172,8 +307,7 @@ def resolve_part_size_mib(device_name: str, requested: int | None,
         if requested < 0:
             raise ValueError('--ncnn-part-size-mib must be nonnegative')
         return requested
-    ps4_radv = platform.system() == 'Linux' and any(
-        part in device_name.lower() for part in ('liverpool', 'playstation 4', 'radv oberon'))
+    ps4_radv = platform.system() == 'Linux' and _is_ps4_radv_device(device_name)
     ram, gpu = memory_budgets_mib(ncnn, gpu_index)
     try:
         weights = model_prefix.with_suffix('.ncnn.bin').stat().st_size / 1048576 if model_prefix else None
@@ -317,6 +451,8 @@ class NcnnRuntimeModel:
             raise RuntimeError("ncnn Python bindingがありません。ncnnをインストールしてください。") from exc
         device_name = vulkan_device(ncnn, gpu_index)
         self.device_name = device_name
+        self.gpu_index = gpu_index
+        self._vk_blob_allocators = []
         binding = getattr(ncnn, 'ncnn', ncnn)
         self.binding_info = {
             'version': getattr(ncnn, '__version__', getattr(binding, '__version__', None)),
@@ -340,6 +476,7 @@ class NcnnRuntimeModel:
         self.net.opt.use_fp16_packed = precision in ("fp16-packed", "fp16-arithmetic")
         self.net.opt.use_fp16_arithmetic = precision == "fp16-arithmetic"
         self.net.set_vulkan_device(gpu_index)
+        self._apply_fast_gtt_blob_allocators(self.net, ncnn)
         if self.net.load_param(str(param)) != 0:
             raise RuntimeError(f"ncnn paramの読み込みに失敗しました: {param}")
         if self.net.load_model(str(weights)) != 0:
@@ -358,6 +495,18 @@ class NcnnRuntimeModel:
         print(f"[INFO] ncnn Vulkan GPU {gpu_index} ({device_name}): {metadata.profile_name}, "
               f"{precision}, ラベル数 {metadata.label_count}")
 
+    def _apply_fast_gtt_blob_allocators(self, net, ncnn_module) -> None:
+        """On PS4 RADV, keep the preset allocators alive for the net's lifetime."""
+        if not _is_ps4_radv_device(getattr(self, 'device_name', '')):
+            return
+        allocators = _make_fast_gtt_blob_allocators(
+            ncnn_module, getattr(self, 'gpu_index', 0))
+        _attach_fast_gtt_blob_allocators(net, allocators)
+        keep = getattr(self, '_vk_blob_allocators', None)
+        if keep is None:
+            keep = self._vk_blob_allocators = []
+        keep.extend(allocators)
+
     def predict_images(self, images: Sequence[Image.Image]):
         return self.predict_preprocessed(
             np.stack([self.preprocessor(image) for image in images])
@@ -368,6 +517,9 @@ class NcnnRuntimeModel:
         if net is not None:
             net.clear()
             self.net = None
+        allocators = getattr(self, '_vk_blob_allocators', None)
+        if allocators:
+            allocators.clear()
 
     def predict_preprocessed(self, batch_nchw: np.ndarray):
         import ncnn
@@ -513,6 +665,7 @@ class StreamingNcnnRuntimeModel(NcnnRuntimeModel):
             for name, value in self.options.items():
                 setattr(net.opt, name, value)
             net.set_vulkan_device(self.gpu_index)
+            self._apply_fast_gtt_blob_allocators(net, ncnn)
             if net.load_param(str(self.part_directory / part['param'])) != 0:
                 raise RuntimeError(f'Cannot load ncnn section {index}')
             if net.load_model(str(self.part_directory / part['bin'])) != 0:
@@ -706,3 +859,6 @@ class StreamingNcnnRuntimeModel(NcnnRuntimeModel):
         if net is not None:
             net.clear()
             self.net = None
+        allocators = getattr(self, '_vk_blob_allocators', None)
+        if allocators:
+            allocators.clear()

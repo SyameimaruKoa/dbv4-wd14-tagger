@@ -17,7 +17,8 @@ from PIL import Image
 from convert_ncnn_model import convert
 from ncnn_backend import (NcnnRuntimeModel, StreamingNcnnRuntimeModel, configure_vulkan_environment,
                           ensure_ncnn_model, vulkan_device, _register_vulkan_shutdown,
-                          resolve_part_size_mib)
+                          resolve_part_size_mib, select_fast_gtt_memory_type,
+                          _make_fast_gtt_blob_allocators, _attach_fast_gtt_blob_allocators)
 
 
 class VulkanShutdownTests(unittest.TestCase):
@@ -43,6 +44,81 @@ class VulkanShutdownTests(unittest.TestCase):
         runtime.close()
         self.assertIsNone(runtime.net)
         self.assertEqual(events, ['clear'])
+
+    def test_fast_gtt_type_is_the_uncached_shared_type(self):
+        # Liverpool RADV types (flags, heap): DL, DL, HV|HC(shared),
+        # DL|HV|HC, DL|HV|HC, HV|HC|CACHED(shared), HV|HC|CACHED(shared);
+        # heap flags: shared=0, device-local=1.
+        types = [(0x1, 1), (0x1, 1), (0x6, 0), (0x7, 1), (0x7, 1), (0xe, 0), (0xe, 0)]
+        self.assertEqual(select_fast_gtt_memory_type(types, [0, 1]), 2)
+        self.assertIsNone(select_fast_gtt_memory_type(types[:2] + types[3:], [0, 1]))
+        # A device-local heap must never be selected even without CACHED.
+        self.assertIsNone(select_fast_gtt_memory_type([(0x6, 1)], [0, 1]))
+
+    def test_fast_gtt_allocators_preset_type_and_fall_back(self):
+        made = []
+
+        class FakeAllocator:
+            def __init__(self, device):
+                self.device = device
+                made.append(self)
+
+            def fastMalloc(self, size):
+                return object()
+
+            def fastFree(self, ptr):
+                pass
+
+        device = object()
+        fake_ncnn = SimpleNamespace(VkBlobAllocator=FakeAllocator,
+                                    get_gpu_device=lambda index: device)
+        with patch('ncnn_backend.fast_gtt_memory_type_index', return_value=2):
+            pair = _make_fast_gtt_blob_allocators(fake_ncnn, 0)
+        self.assertEqual(len(pair), 2)
+        for allocator in pair:
+            self.assertIs(allocator.device, device)
+            self.assertEqual(allocator.buffer_memory_type_index, 2)
+            self.assertTrue(allocator.mappable)
+            self.assertTrue(allocator.coherent)
+        made.clear()
+        with patch('ncnn_backend.fast_gtt_memory_type_index', return_value=None):
+            self.assertEqual(_make_fast_gtt_blob_allocators(fake_ncnn, 0), [])
+        self.assertEqual(made, [])
+        # Allocators are attached to blob and workspace options.
+        net = SimpleNamespace(opt=SimpleNamespace(blob_vkallocator=None,
+                                                  workspace_vkallocator=None))
+        _attach_fast_gtt_blob_allocators(net, pair)
+        self.assertIs(net.opt.blob_vkallocator, pair[0])
+        self.assertIs(net.opt.workspace_vkallocator, pair[1])
+
+    def test_ps4_runtime_keeps_fast_gtt_allocators_on_the_net(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory) / 'model'
+            prefix.with_suffix('.ncnn.param').write_text('param')
+            prefix.with_suffix('.ncnn.bin').write_bytes(b'bin')
+            net = FakeNet()
+            net.clear = lambda: None
+            net.opt.blob_vkallocator = None
+            net.opt.workspace_vkallocator = None
+            allocators = [object(), object()]
+            fake_ncnn = SimpleNamespace(
+                Net=lambda: net, Mat=lambda value: value,
+                get_gpu_count=lambda: 1,
+                get_gpu_info=lambda index: SimpleNamespace(
+                    device_name=lambda: 'AMD Liverpool (PlayStation 4) (RADV LIVERPOOL)',
+                    type=lambda: 1))
+            metadata = SimpleNamespace(label_count=4, profile_name='ultra')
+            with patch.dict(sys.modules, {'ncnn': fake_ncnn}), patch(
+                    'ncnn_backend._make_fast_gtt_blob_allocators',
+                    return_value=allocators) as make:
+                runtime = NcnnRuntimeModel(metadata, None, prefix)
+                self.assertIs(net.opt.blob_vkallocator, allocators[0])
+                self.assertIs(net.opt.workspace_vkallocator, allocators[1])
+                self.assertEqual(runtime._vk_blob_allocators, allocators)
+                runtime.close()
+                self.assertEqual(runtime._vk_blob_allocators, [])
+            make.assert_called_once()
+            self.assertEqual(make.call_args.args[1], 0)
 
 
 class VulkanEnvironmentTests(unittest.TestCase):
