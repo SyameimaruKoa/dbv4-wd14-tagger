@@ -12,7 +12,7 @@ fi
 SCRIPT_DIR="$(cd -- "$SCRIPT_DIR" && pwd)"
 
 download_pwsh() {
-    local os arch asset install_cmd extra_cmd="" version url dest tmpdir
+    local os arch asset install_cmd version url dest tmpdir
     os="$(uname -s)"
     arch="$(uname -m)"
     case "$arch" in
@@ -21,6 +21,27 @@ download_pwsh() {
         armv7l|armhf) arch="arm32" ;;
         *) echo "[ERROR] 未対応のアーキテクチャです: $arch" >&2; return 1 ;;
     esac
+
+    # Arch系は公式パッケージが無く AUR で導入できるため、ダウンロードせず案内のみ
+    if [ "$os" = "Linux" ] && [ -r /etc/os-release ]; then
+        local distro_id distro_like_id
+        distro_id="$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')"
+        distro_like_id="$(sed -n 's/^ID_LIKE=//p' /etc/os-release | tr -d '"')"
+        case "$distro_id" in
+            arch|cachyos|manjaro|endeavouros|garuda|artix)
+                echo "[INFO] pwsh が見つかりません。AUR から PowerShell 7 を導入してください:" >&2
+                echo "yay -S powershell-bin" >&2
+                echo "(paru の場合は paru -S powershell-bin)" >&2
+                return 0
+                ;;
+        esac
+        if [ "${distro_like_id#*arch}" != "$distro_like_id" ]; then
+            echo "[INFO] pwsh が見つかりません。AUR から PowerShell 7 を導入してください:" >&2
+            echo "yay -S powershell-bin" >&2
+            echo "(paru の場合は paru -S powershell-bin)" >&2
+            return 0
+        fi
+    fi
 
     # 最新リリースのバージョンを取得する (jq には依存しない)
     if command -v curl >/dev/null 2>&1; then
@@ -64,15 +85,8 @@ download_pwsh() {
                     esac
                     install_cmd="sudo dnf install -y \"\$DEST\""
                     ;;
-                arch|cachyos|manjaro|endeavouros|garuda|artix)
-                    asset=""
-                    extra_cmd="AUR でも導入できます: yay -S powershell-bin  (paru の場合は paru -S powershell-bin)"
-                    ;;
                 *)
                     asset=""
-                    if [ "${distro_like#*arch}" != "$distro_like" ]; then
-                        extra_cmd="AUR でも導入できます: yay -S powershell-bin  (paru の場合は paru -S powershell-bin)"
-                    fi
                     ;;
             esac
             if [ -z "$asset" ]; then
@@ -107,9 +121,6 @@ download_pwsh() {
     echo "[INFO] ダウンロード完了: $dest" >&2
     echo "[INFO] 次のコマンドでインストールしてください:" >&2
     eval "echo \"$install_cmd\"" >&2
-    if [ -n "$extra_cmd" ]; then
-        echo "[INFO] $extra_cmd" >&2
-    fi
 }
 
 if ! command -v pwsh >/dev/null 2>&1; then
