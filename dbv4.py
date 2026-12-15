@@ -72,7 +72,8 @@ MODEL_PROFILES: Dict[str, Dict[str, Any]] = {
         "model_external_files": ["model.onnx_data"],
         "vram_warning": (
             "ultraはメモリを大量に使います。"
-            "最も少ないPS4でもVRAM 512MiB+GTT約2.7GiB(重み約2.6GiB常駐)を使います。"
+            "最も少ないPS4でもVRAM 512MiB+GTT約2.7GiB、"
+            "RTX 2070 Max-Q・TensorRTではVRAM約4.1GiBを使います。"
             "空き不足時はbatch-sizeを下げてください。"
         ),
         "tags_file": "selected_tags.csv",
