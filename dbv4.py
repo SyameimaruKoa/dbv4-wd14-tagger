@@ -71,9 +71,11 @@ MODEL_PROFILES: Dict[str, Dict[str, Any]] = {
         "model_file": "model.onnx",
         "model_external_files": ["model.onnx_data"],
         "vram_warning": (
-            "ultraはRTX 2070 Max-Q・DirectML・batch-size=4で"
-            "ピーク6,583MiB、測定前を除く増分5,743MiBを確認済みです。"
-            "8GB以上のGPUを推奨し、空き容量不足時はbatch-sizeを下げてください。"
+            "ultraのVRAM使用量はproviderとbatch-sizeで大きく変わります。"
+            "RTX 2070 Max-Q・DirectML・batch-size=4ではピーク6,583MiB"
+            "(測定前の840MiBを除く増分5,743MiB)を実測しています。"
+            "ncnnでは重み約2.6GiBが常駐し、統合GPUではVRAMとGTTの合計で判定します。"
+            "空き容量が不足する場合はbatch-sizeを下げてください。"
         ),
         "tags_file": "selected_tags.csv",
         "preprocess_file": "preprocess.json",
