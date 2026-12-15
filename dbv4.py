@@ -74,7 +74,7 @@ MODEL_PROFILES: Dict[str, Dict[str, Any]] = {
             "ultraはメモリを大量に使います。"
             "最も少ないPS4でもVRAM 512MiB+GTT約2.7GiB、"
             "RTX 2070 Max-Q・TensorRTではVRAM約4.1GiBを使います。"
-            "空き不足時はbatch-sizeを下げてください。"
+            "空き不足時はbatch-sizeを下げてください(重み常駐分は減りません)。"
         ),
         "tags_file": "selected_tags.csv",
         "preprocess_file": "preprocess.json",
