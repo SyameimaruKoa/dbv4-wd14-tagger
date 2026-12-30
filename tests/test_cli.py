@@ -55,6 +55,24 @@ class CliShortOptionTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, 1)
             self.assertFalse(os.path.exists(ready_file))
 
+    def test_auto_provider_access_failure_uses_distinct_exit_code(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ready_file = os.path.join(directory, "ready")
+            with (
+                mock.patch.object(sys, "argv", [
+                    "tagger", "--provider", "intel", "--gpu",
+                    "--auto-provider-ready-file", ready_file, "example.png",
+                ]),
+                mock.patch.object(
+                    tagger, "load_runtime_model",
+                    side_effect=tagger.ProfileAccessError("token expired"),
+                ),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                tagger.main()
+            self.assertEqual(caught.exception.code, tagger.PROFILE_ACCESS_EXIT_CODE)
+            self.assertFalse(os.path.exists(ready_file))
+
     def test_ncnn_streaming_default_is_distinct_from_explicit_zero(self):
         self.assertIsNone(runtime_cli_options(create_parser().parse_args([]))['ncnn_part_size_mib'])
         args = create_parser().parse_args(['--ncnn-part-size-mib', '0'])

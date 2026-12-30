@@ -20,7 +20,7 @@ def extract_functions(source, names):
 
 @unittest.skipUnless(POWERSHELL, 'PowerShell required')
 class LauncherFallbackTests(unittest.TestCase):
-    def select(self, vendor, succeeds, run_exit=0):
+    def select(self, vendor, succeeds, run_exit=0, fail_exit=1):
         source = (ROOT / 'run_tagger.ps1').read_text(encoding='utf-8-sig')
         functions = extract_functions(source, (
             'Get-BackendMode', 'Get-VenvName', 'Get-AutoCandidates', 'Invoke-AutoProvider'))
@@ -40,7 +40,7 @@ if [[ "$provider" == "$SUCCEEDS" ]]; then
     : > "$ready_file"
     exit "$RUN_EXIT"
 fi
-exit 1
+exit "$FAIL_EXIT"
 '''
             for venv in ('venv_gpu', 'venv_intel', 'venv_migraphx', 'venv_rocm',
                          'venv_ncnn', 'venv_webgpu', 'venv_std'):
@@ -76,7 +76,8 @@ exit $script:AutoProviderExitCode
                                     text=True, capture_output=True,
                                     env={**os.environ, 'WORK': directory, 'VENDOR': vendor,
                                          'TRACE': str(root / 'trace'), 'SUCCEEDS': succeeds,
-                                         'RUN_EXIT': str(run_exit)})
+                                         'RUN_EXIT': str(run_exit),
+                                         'FAIL_EXIT': str(fail_exit)})
             self.assertEqual(result.returncode, run_exit, result.stdout + result.stderr)
             return (root / 'trace').read_text().splitlines()
 
@@ -102,6 +103,12 @@ exit $script:AutoProviderExitCode
 
     def test_runtime_error_after_successful_probe_does_not_select_another_provider(self):
         self.assertEqual(self.select('amd_unsupported', 'webgpu', run_exit=23), ['webgpu'])
+
+    def test_profile_access_failure_does_not_select_another_provider(self):
+        self.assertEqual(
+            self.select('intel', 'none', run_exit=77, fail_exit=77),
+            ['intel'],
+        )
 
     def test_windows_candidate_order(self):
         source = (ROOT / 'run_tagger.ps1').read_text(encoding='utf-8-sig')
