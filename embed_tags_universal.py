@@ -43,7 +43,7 @@ from huggingface_hub import (
     hf_hub_url,
     login,
 )
-from huggingface_hub.errors import GatedRepoError
+from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
 
 try:
     import pillow_avif  # noqa: F401
@@ -90,6 +90,12 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(SCRIPT_DIR, "config.json")
 REPORT_LOG_FILE = os.path.join(os.getcwd(), "report_log.json")
 VALID_EXTS = (".webp", ".jpg", ".jpeg", ".png", ".bmp", ".avif")
+# EX_NOPERM: Provider固有の失敗ではないため、自動選択の候補を落とさず停止する。
+PROFILE_ACCESS_EXIT_CODE = 77
+
+
+class ProfileAccessError(RuntimeError):
+    pass
 
 RATING_TAGS = {
     "general",
@@ -891,6 +897,15 @@ def runtime_cli_options(args):
         "ncnn_part_size_mib": getattr(args, "ncnn_part_size_mib", None)}
 
 
+def _is_profile_access_denied(exc: RepositoryNotFoundError) -> bool:
+    # 期限切れトークンではgated repoが401のRepositoryNotFoundErrorになる。
+    # 本当に存在しないrepo/fileの404とは区別する。
+    if isinstance(exc, GatedRepoError):
+        return True
+    response = getattr(exc, "response", None)
+    return getattr(response, "status_code", None) in (401, 403)
+
+
 def ensure_profile_access(profile_name: str, profile: Dict[str, Any]) -> None:
     metadata_repo_id = profile.get("metadata_repo_id")
     if not profile.get("requires_manual_approval") and not metadata_repo_id:
@@ -908,12 +923,16 @@ def ensure_profile_access(profile_name: str, profile: Dict[str, Any]) -> None:
         try:
             login(skip_if_logged_in=True)
         except Exception as exc:
-            raise RuntimeError(f"Hugging Faceのログインに失敗しました: {exc}") from exc
+            raise ProfileAccessError(
+                f"Hugging Faceのログインに失敗しました: {exc}"
+            ) from exc
 
     artifact_url = hf_hub_url(repo_id=repo_id, filename=model_filename)
     try:
         get_hf_file_metadata(artifact_url, token=True)
-    except GatedRepoError:
+    except RepositoryNotFoundError as exc:
+        if not _is_profile_access_denied(exc):
+            raise
         opened = webbrowser.open(model_page_url, new=2)
         if opened:
             print(f"[INFO] アクセス申請・同意ページをブラウザで開きました: {model_page_url}")
@@ -923,13 +942,18 @@ def ensure_profile_access(profile_name: str, profile: Dict[str, Any]) -> None:
         try:
             login(skip_if_logged_in=False)
             get_hf_file_metadata(artifact_url, token=True)
-        except GatedRepoError as retry_exc:
-            raise SystemExit(
-                f"[ERROR] {profile_name}は未承認または承認待ちです。"
+        except RepositoryNotFoundError as retry_exc:
+            if not _is_profile_access_denied(retry_exc):
+                raise
+            raise ProfileAccessError(
+                f"{profile_name}へアクセスできません。トークンの期限切れ、"
+                "未承認または承認待ちの可能性があります。"
                 "ブラウザで申請・同意を完了し、管理者の承認後に再実行してください。"
             ) from retry_exc
         except Exception as retry_exc:
-            raise RuntimeError(f"Hugging Faceの再ログインまたはアクセス確認に失敗しました: {retry_exc}") from retry_exc
+            raise ProfileAccessError(
+                f"Hugging Faceの再ログインまたはアクセス確認に失敗しました: {retry_exc}"
+            ) from retry_exc
 
 
 def warmup_runtime(runtime: RuntimeModel, batch_size: int) -> float:
@@ -1972,15 +1996,19 @@ def process_images(args: argparse.Namespace) -> None:
     if not is_client:
         runtime = getattr(args, "preloaded_runtime", None)
         if runtime is None:
-            runtime = load_runtime_model(
-                args.gpu,
-                args.model_profile,
-                args.model_repo,
-                args.model_file,
-                args.tags_file,
-                use_webgpu=getattr(args, "webgpu", False),
-                **runtime_cli_options(args),
-            )
+            try:
+                runtime = load_runtime_model(
+                    args.gpu,
+                    args.model_profile,
+                    args.model_repo,
+                    args.model_file,
+                    args.tags_file,
+                    use_webgpu=getattr(args, "webgpu", False),
+                    **runtime_cli_options(args),
+                )
+            except ProfileAccessError as exc:
+                print(f"[ERROR] {exc}", flush=True)
+                raise SystemExit(PROFILE_ACCESS_EXIT_CODE) from exc
         metadata = runtime.metadata
 
     assert metadata is not None
@@ -2740,6 +2768,9 @@ def main() -> None:
                 args.gpu, args.model_profile, args.model_repo, args.model_file,
                 args.tags_file, use_webgpu=args.webgpu, **runtime_cli_options(args),
             )
+        except ProfileAccessError as exc:
+            print(f"[ERROR] {exc}", flush=True)
+            raise SystemExit(PROFILE_ACCESS_EXIT_CODE) from exc
         except (Exception, SystemExit) as exc:
             if not args.auto_provider_ready_file:
                 raise

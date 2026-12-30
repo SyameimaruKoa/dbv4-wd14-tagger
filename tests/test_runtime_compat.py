@@ -186,7 +186,7 @@ class RuntimeCompatibilityTests(unittest.TestCase):
             patch.object(app, "login") as login,
             patch.object(app, "get_hf_file_metadata", side_effect=denied),
             patch.object(app.webbrowser, "open", return_value=True) as browser,
-            self.assertRaises(SystemExit),
+            self.assertRaises(app.ProfileAccessError),
         ):
             app.ensure_profile_access("medium_manual", profile)
 
@@ -209,6 +209,52 @@ class RuntimeCompatibilityTests(unittest.TestCase):
             app.ensure_profile_access("ultra", profile)
         login.assert_called_once_with(skip_if_logged_in=False)
         self.assertEqual(metadata.call_count, 2)
+
+    def test_expired_token_retries_after_login(self):
+        profile = app.MODEL_PROFILES["ultra"]
+        request = httpx.Request("HEAD", "https://huggingface.co/test/selected_tags.csv")
+        denied = app.RepositoryNotFoundError(
+            "401 Client Error", response=httpx.Response(401, request=request)
+        )
+        with (
+            patch.object(app, "get_token", return_value="expired-token"),
+            patch.object(app, "login") as login,
+            patch.object(app, "get_hf_file_metadata", side_effect=[denied, None]) as metadata,
+            patch.object(app.webbrowser, "open", return_value=True),
+        ):
+            app.ensure_profile_access("ultra", profile)
+        login.assert_called_once_with(skip_if_logged_in=False)
+        self.assertEqual(metadata.call_count, 2)
+
+    def test_expired_token_still_denied_after_login_is_access_error(self):
+        profile = app.MODEL_PROFILES["ultra"]
+        request = httpx.Request("HEAD", "https://huggingface.co/test/selected_tags.csv")
+        denied = app.RepositoryNotFoundError(
+            "401 Client Error", response=httpx.Response(401, request=request)
+        )
+        with (
+            patch.object(app, "get_token", return_value="expired-token"),
+            patch.object(app, "login"),
+            patch.object(app, "get_hf_file_metadata", side_effect=denied),
+            patch.object(app.webbrowser, "open", return_value=True),
+            self.assertRaises(app.ProfileAccessError),
+        ):
+            app.ensure_profile_access("ultra", profile)
+
+    def test_missing_repository_is_not_treated_as_access_denied(self):
+        profile = app.MODEL_PROFILES["ultra"]
+        request = httpx.Request("HEAD", "https://huggingface.co/test/selected_tags.csv")
+        missing = app.RepositoryNotFoundError(
+            "404 Client Error", response=httpx.Response(404, request=request)
+        )
+        with (
+            patch.object(app, "get_token", return_value="saved-token"),
+            patch.object(app, "login") as login,
+            patch.object(app, "get_hf_file_metadata", side_effect=missing),
+            self.assertRaises(app.RepositoryNotFoundError),
+        ):
+            app.ensure_profile_access("ultra", profile)
+        login.assert_not_called()
 
     def test_ultra_checks_gated_metadata_before_model_download(self):
         profile = app.MODEL_PROFILES["ultra"]

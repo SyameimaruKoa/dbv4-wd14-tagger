@@ -1104,6 +1104,12 @@ function Invoke-AutoProvider {
             $script:AutoProviderSelectedProvider = $Candidate
             return
         }
+        if ($Result -eq 77) {
+            # HFアクセス失敗はProvider固有ではないため、候補を落とさず停止する。
+            $script:AutoProviderExitCode = $Result
+            $script:AutoProviderSelectedProvider = $null
+            return
+        }
         if ($Result -ge 128) {
             $script:AutoProviderExitCode = $Result
             $script:AutoProviderSelectedProvider = $Candidate
