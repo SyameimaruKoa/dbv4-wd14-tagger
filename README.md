@@ -102,7 +102,7 @@ AMD実機のultraはFP32で確率・rating・タグとXMPの一致を確認し�
 
 Windows 11のCore i7-1355U／Intel Iris Xeでは、OpenVINOの既定FP16実行でultraの全出力がNaNになるため、Intel providerはFP32を明示する。修正後は約1.6秒/枚で、全12,476確率・rating・タグとXMP・両Client転送の一致を確認した。`-Provider intel -Gpu -ModelProfile ultra -OpenVinoDevice GPU` で利用できる。同じGPUのncnn FP32も約33秒/枚で確認済み。省メモリの分割設定はPowerShellでは `-NcnnPartSizeMiB` で指定する（省略時は自動、明示した0は分割なし）。[測定・失敗記録](BENCHMARKS.md)を参照。
 
-Intel providerではOpenVINOへグラフ最適化を任せ、ORTのCPUメモリアリーナとメモリパターンを無効にし、GPUをLATENCY・1ストリームで実行する。ultraの動的バッチは省メモリのため1枚に制限し、`--batch-size 4`も実行時に1へ調整する。Serverはこの上限をClientへ通知し、複数Clientの推論を同じモデルのロックで直列化する。固定バッチのモデルは入力仕様を維持する。FP32重みと出力精度は維持するため、1枚でもRAMを多く必要とし、スワップを完全には防げない。Intel HD Graphics 530／15GiB RAMでは従来の4枚バッチで大きなスワップを再現し、変更後の1枚で全12,476出力の一致を確認した。[調査と計測上の制約](benchmarks/issue29_intel_memory/README.md)を参照。RAMが足りなければbalanced、またはncnnの分割推論を選ぶ。
+Intel providerではOpenVINOへグラフ最適化を任せ、ORTのCPUメモリアリーナとメモリパターンを無効にし、GPUをLATENCY・1ストリームで実行する。ultraの動的バッチ上限は、モデル読み込み前の空きRAM（Linuxは`MemAvailable`、Windowsは利用可能物理メモリ。swapは含めない）で決まる。Iris Xe実測のピーク（batch 1で8.20GiB、batch 4で15.66GiB）から固定分約6GiB＋1枚あたり約2.5GiBと見積もり、余裕4GiBを加えた空きRAMがある枚数まで許可する。目安は2枚で15GiB、3枚で17.5GiB、4枚で20GiB、上限は8枚で、空きRAMを判定できない環境では1枚に制限する。判定結果と次の枚数に必要な空きRAMは起動時に表示し、`--batch-size`はこの上限へ調整する。Serverはこの上限をClientへ通知し、複数Clientの推論は上限内でも同じモデルのロックで直列化する。固定バッチのモデルは入力仕様を維持する。FP32重みと出力精度は維持するため、1枚でもRAMを多く必要とし、スワップを完全には防げない。Intel HD Graphics 530／15GiB RAMでは従来の4枚バッチで大きなスワップを再現し、変更後の1枚で全12,476出力の一致を確認した。[調査と計測上の制約](benchmarks/issue29_intel_memory/README.md)を参照。RAMが足りなければbalanced、またはncnnの分割推論を選ぶ。
 
 WindowsネイティブとWSLCコンテナのIris Xeでも4枚時のメモリ圧迫・Windowsページファイル増加を再現し、1枚への制限後の数値一致を確認した。WSLC内の`free`やプロセスRSSにはWindows側のGPU共有メモリがすべて現れないため、Windowsの空きRAM・ページファイルと併せて確認する。[実験結果](benchmarks/issue29_intel_memory/a13m_20261008/README.md)を参照。
 

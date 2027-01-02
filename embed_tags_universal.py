@@ -562,6 +562,8 @@ class RuntimeModel:
         metadata: DBV4Metadata,
         preprocessor: DBV4Preprocessor,
         session: ort.InferenceSession,
+        openvino_ultra_batch_limit: Optional[int] = None,
+        available_ram_bytes: Optional[int] = None,
     ) -> None:
         self.metadata = metadata
         self.preprocessor = preprocessor
@@ -570,10 +572,23 @@ class RuntimeModel:
         self.input_name = input_meta.name
         self.input_shape = input_meta.shape
         self.output_name = select_output_name(session.get_outputs(), metadata.label_count)
-        self._serial_inference = (
+        self._openvino_ultra = (
             getattr(metadata, "profile_name", None) == "ultra"
             and "OpenVINOExecutionProvider" in session.get_providers()
         )
+        # Concurrent runs would each hold their own activations on the shared
+        # GPU memory, so inference stays serialized even when the batch
+        # limit below allows several images in one run.
+        self._serial_inference = self._openvino_ultra
+        # Dynamic batches amplify activation memory on shared-memory Intel
+        # GPUs. The loader sizes this cap from available RAM measured before
+        # the model loads; without that measurement, stay at one image.
+        self._batch_limit_cap = (
+            max(1, int(openvino_ultra_batch_limit))
+            if self._openvino_ultra and openvino_ultra_batch_limit is not None
+            else (1 if self._openvino_ultra else None)
+        )
+        self._available_ram_bytes = available_ram_bytes
         self._inference_lock = threading.Lock()
 
     @property
@@ -582,8 +597,7 @@ class RuntimeModel:
             return None
         value = self.input_shape[0]
         fixed = int(value) if isinstance(value, (int, np.integer)) else None
-        # Dynamic batches amplify activation memory on shared-memory Intel GPUs.
-        return fixed if fixed is not None else (1 if self._serial_inference else None)
+        return fixed if fixed is not None else self._batch_limit_cap
 
     def preprocess_batch(self, images: Sequence[Image.Image]) -> np.ndarray:
         batch = np.stack([self.preprocessor(image) for image in images], axis=0).astype(np.float32)
@@ -604,8 +618,12 @@ class RuntimeModel:
     def _predict_input(self, batch: np.ndarray, count: int) -> List[np.ndarray]:
         if self._serial_inference:
             # Enforce the limit here too, for callers outside the CLI/Server.
-            if self.batch_limit == 1 and count != 1:
-                raise ValueError("OpenVINO ultraは省メモリのため1枚ずつ推論してください。")
+            limit = self.batch_limit
+            if limit is not None and count > limit:
+                raise ValueError(
+                    f"OpenVINO ultraのバッチ上限は空きRAM判定で{limit}枚です。"
+                    f"{count}枚は推論できません。"
+                )
             with self._inference_lock:
                 return self._run_input(batch, count)
         return self._run_input(batch, count)
@@ -744,6 +762,11 @@ def load_runtime_model(
     provider = "webgpu" if use_webgpu else provider
     use_webgpu = provider == "webgpu"
     use_gpu = provider != "cpu" and (use_gpu or provider is not None)
+    # Size the OpenVINO ultra batch cap from headroom before the model,
+    # its weights and GPU allocations consume that headroom themselves.
+    available_ram = (
+        memory_policy.available_ram_bytes() if profile_name == "ultra" else None
+    )
     profiles = APP_CONFIG.get("model_profiles", MODEL_PROFILES)
     profile = get_model_profile(profile_name, profiles)
     if not profile.get("available", True):
@@ -855,9 +878,28 @@ def load_runtime_model(
     print(f"[INFO] metadata version: {metadata.metadata_version}")
     print(f"[INFO] 入力 shape: {session.get_inputs()[0].shape}")
     print(f"[INFO] アクティブプロバイダ: {active}")
-    runtime = RuntimeModel(metadata, preprocessor, session)
-    if getattr(runtime, "_serial_inference", False) is True:
-        print("[INFO] OpenVINO ultra省メモリ設定: 推論を直列化し、動的バッチを1枚に制限します。")
+    runtime = RuntimeModel(
+        metadata, preprocessor, session,
+        openvino_ultra_batch_limit=memory_policy.openvino_ultra_batch_limit(available_ram),
+        available_ram_bytes=available_ram,
+    )
+    if getattr(runtime, "_openvino_ultra", False) is True:
+        limit = runtime.batch_limit
+        if runtime.input_shape and isinstance(runtime.input_shape[0], (int, np.integer)):
+            print("[INFO] OpenVINO ultra: 固定バッチ入力のため入力仕様を維持し、推論を直列化します。")
+        elif available_ram is None:
+            print("[INFO] OpenVINO ultra省メモリ設定: 空きRAMを判定できないため、"
+                  "推論を直列化し動的バッチを1枚に制限します。")
+        else:
+            message = (
+                f"[INFO] OpenVINO ultraバッチ判定: 起動時の空きRAM "
+                f"{available_ram / memory_policy.GIB:.1f} GiBのため"
+                f"動的バッチ上限{limit}枚、推論は直列化します。"
+            )
+            if limit is not None and limit < memory_policy.OPENVINO_ULTRA_MAX_BATCH:
+                required = memory_policy.openvino_ultra_required_available(limit + 1)
+                message += f"（{limit + 1}枚には空きRAM {required / memory_policy.GIB:.1f} GiB必要）"
+            print(message)
     if use_gpu:
         expected = {"WebGpuExecutionProvider"} if use_webgpu else {
             item[0] if isinstance(item, tuple) else item for item in providers
@@ -874,8 +916,16 @@ def load_runtime_model(
                 print("[INFO] TensorRTの起動検証中です。初回はエンジン構築が完了するまでServerは接続を受け付けません。", flush=True)
             elif status_callback:
                 status_callback("GPUの起動検証を実行しています")
+            # Verify node execution with one image; a dynamic batch cap is
+            # headroom for real work, not a reason to allocate it at startup.
+            probe_shape = session.get_inputs()[0].shape
+            probe_count = (
+                int(probe_shape[0])
+                if probe_shape and isinstance(probe_shape[0], (int, np.integer))
+                else 1
+            )
             runtime.predict_images([Image.new("RGB", (640, 480), (127, 63, 191))]
-                                   * (runtime.batch_limit or 1))
+                                   * probe_count)
             path = session.end_profiling()
             stopped = True
             executed = gpu_runtime.executed_providers(path)
