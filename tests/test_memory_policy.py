@@ -181,6 +181,56 @@ class LowMemoryPolicyTests(TestCase):
             self.assertEqual(memory.gpu_memory_capacity(provider="directml"),
                              (4 * memory.GIB, "専用VRAM"))
 
+    def test_openvino_ultra_batch_limit_follows_available_ram(self):
+        cases = [
+            (None, 1),
+            (12 * memory.GIB, 1),
+            (15 * memory.GIB - 1, 1),
+            (15 * memory.GIB, 2),
+            (17 * memory.GIB + memory.GIB // 2, 3),
+            (20 * memory.GIB, 4),
+            (24 * memory.GIB, 5),
+            (30 * memory.GIB, 8),
+            (128 * memory.GIB, 8),
+        ]
+        for available, expected in cases:
+            with self.subTest(available=available):
+                self.assertEqual(memory.openvino_ultra_batch_limit(available), expected)
+        self.assertEqual(memory.openvino_ultra_required_available(2), 15 * memory.GIB)
+        self.assertEqual(memory.openvino_ultra_required_available(4), 20 * memory.GIB)
+
+    def test_available_ram_linux_uses_mem_available_and_cgroup_headroom(self):
+        contents = {
+            "/proc/meminfo": "MemTotal: 33554432 kB\nMemAvailable: 25165824 kB\n",
+            "/sys/fs/cgroup/memory.max": str(16 * memory.GIB),
+            "/sys/fs/cgroup/memory.current": str(4 * memory.GIB),
+        }
+
+        def read_text(self, encoding=None):
+            if str(self) in contents:
+                return contents[str(self)]
+            raise OSError(str(self))
+
+        with (
+            patch.object(memory.platform, "system", return_value="Linux"),
+            patch.object(memory.Path, "read_text", read_text),
+        ):
+            # 24 GiB available host-wide, but only 12 GiB of cgroup headroom.
+            self.assertEqual(memory.available_ram_bytes(), 12 * memory.GIB)
+            contents["/sys/fs/cgroup/memory.max"] = "max"
+            self.assertEqual(memory.available_ram_bytes(), 24 * memory.GIB)
+
+    def test_available_ram_windows_and_unknown_platform(self):
+        with (
+            patch.object(memory.platform, "system", return_value="Windows"),
+            patch.object(memory, "_windows_memory_status",
+                         return_value=(32 * memory.GIB, 21 * memory.GIB)),
+        ):
+            self.assertEqual(memory.available_ram_bytes(), 21 * memory.GIB)
+            self.assertEqual(memory.total_ram_bytes(), 32 * memory.GIB)
+        with patch.object(memory.platform, "system", return_value="Darwin"):
+            self.assertIsNone(memory.available_ram_bytes())
+
     def test_cpu_does_not_probe_vram(self):
         with (
             patch.object(memory, "total_ram_bytes", return_value=32 * memory.GIB),

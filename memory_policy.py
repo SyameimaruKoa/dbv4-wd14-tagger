@@ -1,4 +1,4 @@
-"""Detect physical RAM and dedicated or shared GPU memory for automatic low-memory mode."""
+"""Detect physical/available RAM and GPU memory for automatic memory limits."""
 
 import ctypes
 import os
@@ -20,6 +20,34 @@ GPU_VENDORS = {
 }
 
 
+def _windows_memory_status():
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+            (field, ctypes.c_ulonglong) for field in (
+                "total_phys", "avail_phys", "total_page", "avail_page",
+                "total_virtual", "avail_virtual", "avail_extended"
+            )
+        ]
+    info = MemoryStatus()
+    info.length = ctypes.sizeof(info)
+    if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)):
+        return int(info.total_phys), int(info.avail_phys)
+    return None, None
+
+
+def _cgroup_memory_limit():
+    for path in ("/sys/fs/cgroup/memory.max",
+                 "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            limit = int(Path(path).read_text().strip())
+        except (OSError, ValueError):
+            continue
+        # cgroup v1 reports a near-2^63 sentinel when unlimited.
+        if 0 < limit < 2 ** 60:
+            return limit
+    return None
+
+
 def total_ram_bytes():
     system = platform.system()
     try:
@@ -29,32 +57,70 @@ def total_ram_bytes():
             if not match:
                 return None
             total = int(match.group(1)) * 1024
-            for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
-                try:
-                    limit = int(Path(path).read_text().strip())
-                    if 0 < limit < total:
-                        total = limit
-                except (OSError, ValueError):
-                    pass
+            limit = _cgroup_memory_limit()
+            if limit is not None and limit < total:
+                total = limit
             return total
         if system == "Windows":
-            class MemoryStatus(ctypes.Structure):
-                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
-                    (field, ctypes.c_ulonglong) for field in (
-                        "total_phys", "avail_phys", "total_page", "avail_page",
-                        "total_virtual", "avail_virtual", "avail_extended"
-                    )
-                ]
-            info = MemoryStatus()
-            info.length = ctypes.sizeof(info)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)):
-                return int(info.total_phys)
-            return None
+            return _windows_memory_status()[0]
         pages = os.sysconf("SC_PHYS_PAGES")
         page_size = os.sysconf("SC_PAGE_SIZE")
         return pages * page_size
     except (OSError, ValueError, AttributeError):
         return None
+
+
+def available_ram_bytes():
+    """RAM available to new work, measured before the model is loaded.
+
+    Linux MemAvailable and Windows avail_phys both count reclaimable pages,
+    so this is headroom, not free pages. Swap is deliberately excluded:
+    paging is the failure this limit exists to avoid. Returns None when the
+    platform cannot report it, and callers must fall back to the safe limit.
+    """
+    system = platform.system()
+    try:
+        if system == "Linux":
+            data = Path("/proc/meminfo").read_text(encoding="utf-8")
+            match = re.search(r"^MemAvailable:\s*(\d+)\s+kB", data, re.MULTILINE)
+            if not match:
+                return None
+            available = int(match.group(1)) * 1024
+            limit = _cgroup_memory_limit()
+            if limit is not None:
+                for path in ("/sys/fs/cgroup/memory.current",
+                             "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+                    try:
+                        current = int(Path(path).read_text().strip())
+                    except (OSError, ValueError):
+                        continue
+                    available = min(available, max(0, limit - current))
+                    break
+            return available
+        if system == "Windows":
+            return _windows_memory_status()[1]
+    except (OSError, ValueError, AttributeError):
+        return None
+    return None
+
+
+# OpenVINO ultra on a shared-memory Intel GPU, measured on Iris Xe / 32 GiB:
+# working-set peak 8.20 GiB at batch 1 and 15.66 GiB at batch 4, i.e. about
+# 6 GiB fixed plus 2.5 GiB of activations per image. Requiring that peak
+# plus a 4 GiB margin of pre-load available RAM keeps other applications
+# out of swap; batch 4 was only ~2% faster per image than batch 1 there.
+OPENVINO_ULTRA_MAX_BATCH = 8
+
+
+def openvino_ultra_required_available(batch):
+    return 10 * GIB + int(batch) * 5 * GIB // 2
+
+
+def openvino_ultra_batch_limit(available):
+    if available is None:
+        return 1
+    limit = (int(available) - 10 * GIB) * 2 // (5 * GIB)
+    return max(1, min(OPENVINO_ULTRA_MAX_BATCH, limit))
 
 
 def _linux_cards():
